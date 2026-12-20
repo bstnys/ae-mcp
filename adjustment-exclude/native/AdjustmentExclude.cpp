@@ -22,6 +22,8 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <vector>
 
 using namespace axl;
 
@@ -38,11 +40,18 @@ enum {
     P_AMOUNT,
     P_USE_OPACITY,
     P_VIEW,
-    T_COVER, P_COVER1, P_COVER2, P_COVER3, P_COVER4, P_COVER5, E_COVER,
+    T_COVER,
+    P_AUTO_COVER,
+    P_COVER1,  // P_COVER1 .. P_COVER1 + kNumCovers - 1
+    E_COVER = P_COVER1 + 16,
     NUM_PARAMS
 };
-static const int kNumCovers = 5;
+static const int kNumCovers = 16;
 static const int kNumLayers = 5;
+// Disk ids. 1.1 shipped T_COVER=9, Covering Layer 1-5 = 10-14, topic end = 15; keep those so
+// saved projects map onto the same streams, and give the new params fresh ids after them.
+static const int kIdAutoCover = 16;
+static int coverId(int i) { return i < 5 ? 10 + i : 17 + (i - 5); }
 enum { VIEWP_RESULT = 1, VIEWP_MATTE, VIEWP_ONLY };
 
 static AEGP_PluginID g_aegpId = 0;
@@ -75,6 +84,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
                                             "Exclude Layer 5"};
     for (int i = 0; i < kNumLayers; i++) {
         AEFX_CLR_STRUCT(def);
+        def.flags = PF_ParamFlag_SUPERVISE;  // re-arm the auto covering slots when a layer is picked
         PF_ADD_LAYER(names[i], PF_LayerDefault_NONE, P_LAYER1 + i);
     }
     AEFX_CLR_STRUCT(def);
@@ -85,14 +95,16 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_POPUP("View", 3, VIEWP_RESULT, "Result|Exclusion Matte|Excluded Layers Only", P_VIEW);
     AEFX_CLR_STRUCT(def);
     PF_ADD_TOPIC("Covering Layers (stay adjusted)", T_COVER);
-    static const char* covers[kNumCovers] = {"Covering Layer 1", "Covering Layer 2", "Covering Layer 3",
-                                             "Covering Layer 4", "Covering Layer 5"};
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOXX("Auto: All Layers Above", TRUE, PF_ParamFlag_SUPERVISE, kIdAutoCover);
     for (int i = 0; i < kNumCovers; i++) {
+        char name[32];
+        std::snprintf(name, sizeof name, "Covering Layer %d", i + 1);
         AEFX_CLR_STRUCT(def);
-        PF_ADD_LAYER(covers[i], PF_LayerDefault_NONE, P_COVER1 + i);
+        PF_ADD_LAYER(name, PF_LayerDefault_NONE, coverId(i));
     }
     AEFX_CLR_STRUCT(def);
-    PF_END_TOPIC(E_COVER);
+    PF_END_TOPIC(15);
     out_data->num_params = NUM_PARAMS;
     return PF_Err_NONE;
 }
@@ -187,76 +199,6 @@ static void fromFloat(const std::vector<float>& in, PF_EffectWorld* w, PF_PixelF
             }
         }
     }
-}
-
-// ------------------------------------------------------------------ pre-render
-struct PreRenderData {
-    PF_LRect inRect;
-    PF_LRect outRect;
-    bool has[kNumLayers] = {};
-    PF_LRect rect[kNumLayers];
-    bool hasCover[kNumCovers] = {};
-    PF_LRect coverRect[kNumCovers];
-};
-static void DeletePreRenderData(void* p) { delete reinterpret_cast<PreRenderData*>(p); }
-
-static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderExtra* extra) {
-    PF_Err err = PF_Err_NONE;
-    PF_RenderRequest req = extra->input->output_request;
-    req.preserve_rgb_of_zero_alpha = FALSE;
-    PF_CheckoutResult in_result;
-    ERR(extra->cb->checkout_layer(in_data->effect_ref, P_INPUT, 0, &req, in_data->current_time, in_data->time_step,
-                                  in_data->time_scale, &in_result));
-    if (err) return err;
-
-    std::unique_ptr<PreRenderData> prd(new PreRenderData);
-    prd->inRect = in_result.result_rect;
-    prd->outRect = in_result.result_rect;
-
-    ParamReader R{in_data};
-    double amount = R.f(P_AMOUNT);
-    int view = R.popup(P_VIEW);
-    if (R.err) return R.err;
-
-    if (amount > 0 || view != VIEWP_RESULT) {
-        // The excluded layer is checked out in its own layer space; its transform is applied in
-        // SmartRender, so ask for all of it (AE clips the request to the layer's real bounds).
-        PF_RenderRequest lreq = req;
-        lreq.rect.left = -30000;
-        lreq.rect.top = -30000;
-        lreq.rect.right = 30000;
-        lreq.rect.bottom = 30000;
-        lreq.channel_mask = PF_ChannelMask_ARGB;
-        for (int i = 0; i < kNumLayers; i++) {
-            PF_CheckoutResult lr;
-            AEFX_CLR_STRUCT(lr);
-            if (!extra->cb->checkout_layer(in_data->effect_ref, P_LAYER1 + i, 1 + i, &lreq, in_data->current_time,
-                                           in_data->time_step, in_data->time_scale, &lr)) {
-                if (lr.result_rect.right > lr.result_rect.left && lr.result_rect.bottom > lr.result_rect.top) {
-                    prd->has[i] = true;
-                    prd->rect[i] = lr.result_rect;
-                }
-            }
-        }
-        for (int i = 0; i < kNumCovers; i++) {
-            PF_CheckoutResult lr;
-            AEFX_CLR_STRUCT(lr);
-            if (!extra->cb->checkout_layer(in_data->effect_ref, P_COVER1 + i, 1 + kNumLayers + i, &lreq,
-                                           in_data->current_time, in_data->time_step, in_data->time_scale, &lr)) {
-                if (lr.result_rect.right > lr.result_rect.left && lr.result_rect.bottom > lr.result_rect.top) {
-                    prd->hasCover[i] = true;
-                    prd->coverRect[i] = lr.result_rect;
-                }
-            }
-        }
-    }
-
-    extra->output->result_rect = in_result.result_rect;
-    extra->output->max_result_rect = in_result.max_result_rect;
-    extra->output->solid = FALSE;
-    extra->output->pre_render_data = prd.release();
-    extra->output->delete_pre_render_data_func = DeletePreRenderData;
-    return err;
 }
 
 // ------------------------------------------------------------------ layer lookup
@@ -354,7 +296,7 @@ static LayerInfo layerInfo(PF_InData* in_data, const HostContext& hc, int paramI
         if (!active) return li;
         AEGP_LayerFlags flags = 0;
         ls->AEGP_GetLayerFlags(lh, &flags);
-        if (flags & AEGP_LayerFlag_ADJUSTMENT_LAYER) return li;
+        if (flags & (AEGP_LayerFlag_ADJUSTMENT_LAYER | AEGP_LayerFlag_NULL_LAYER)) return li;
 
         AEGP_StreamVal2 ov;
         AEGP_StreamType ot;
@@ -379,6 +321,95 @@ static LayerInfo layerInfo(PF_InData* in_data, const HostContext& hc, int paramI
         li.ok = false;
     }
     return li;
+}
+
+// ------------------------------------------------------------------ pre-render
+struct PreRenderData {
+    PF_LRect inRect;
+    PF_LRect outRect;
+    bool has[kNumLayers] = {};
+    PF_LRect rect[kNumLayers];
+    bool hasCover[kNumCovers] = {};
+    PF_LRect coverRect[kNumCovers];
+};
+static void DeletePreRenderData(void* p) { delete reinterpret_cast<PreRenderData*>(p); }
+
+static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderExtra* extra) {
+    PF_Err err = PF_Err_NONE;
+    PF_RenderRequest req = extra->input->output_request;
+    req.preserve_rgb_of_zero_alpha = FALSE;
+    PF_CheckoutResult in_result;
+    ERR(extra->cb->checkout_layer(in_data->effect_ref, P_INPUT, 0, &req, in_data->current_time, in_data->time_step,
+                                  in_data->time_scale, &in_result));
+    if (err) return err;
+
+    std::unique_ptr<PreRenderData> prd(new PreRenderData);
+    prd->inRect = in_result.result_rect;
+    prd->outRect = in_result.result_rect;
+
+    ParamReader R{in_data};
+    double amount = R.f(P_AMOUNT);
+    int view = R.popup(P_VIEW);
+    if (R.err) return R.err;
+
+    if (amount > 0 || view != VIEWP_RESULT) {
+        // The excluded layer is checked out in its own layer space; its transform is applied in
+        // SmartRender, so ask for all of it (AE clips the request to the layer's real bounds).
+        PF_RenderRequest lreq = req;
+        lreq.rect.left = -30000;
+        lreq.rect.top = -30000;
+        lreq.rect.right = 30000;
+        lreq.rect.bottom = 30000;
+        lreq.channel_mask = PF_ChannelMask_ARGB;
+        for (int i = 0; i < kNumLayers; i++) {
+            PF_CheckoutResult lr;
+            AEFX_CLR_STRUCT(lr);
+            if (!extra->cb->checkout_layer(in_data->effect_ref, P_LAYER1 + i, 1 + i, &lreq, in_data->current_time,
+                                           in_data->time_step, in_data->time_scale, &lr)) {
+                if (lr.result_rect.right > lr.result_rect.left && lr.result_rect.bottom > lr.result_rect.top) {
+                    prd->has[i] = true;
+                    prd->rect[i] = lr.result_rect;
+                }
+            }
+        }
+        // Covering layers: only check out slots whose layer really sits between this adjustment
+        // layer and the lowest excluded layer (auto slots point at every layer below us).
+        HostContext hc;
+        if (hostContext(in_data, hc)) {
+            std::vector<AEGP_LayerIDVal> excludedIds, seen;
+            long lowest = 0;
+            for (int i = 0; i < kNumLayers; i++) {
+                if (!prd->has[i]) continue;
+                LayerInfo li = layerInfo(in_data, hc, P_LAYER1 + i);
+                if (!li.ok) continue;
+                excludedIds.push_back(li.id);
+                lowest = std::max(lowest, (long)li.stackIndex);
+            }
+            for (int i = 0; i < kNumCovers && !excludedIds.empty(); i++) {
+                LayerInfo li = layerInfo(in_data, hc, P_COVER1 + i);
+                if (!li.ok || li.stackIndex >= lowest) continue;
+                if (std::find(excludedIds.begin(), excludedIds.end(), li.id) != excludedIds.end()) continue;
+                if (std::find(seen.begin(), seen.end(), li.id) != seen.end()) continue;
+                seen.push_back(li.id);
+                PF_CheckoutResult lr;
+                AEFX_CLR_STRUCT(lr);
+                if (!extra->cb->checkout_layer(in_data->effect_ref, P_COVER1 + i, 1 + kNumLayers + i, &lreq,
+                                               in_data->current_time, in_data->time_step, in_data->time_scale, &lr)) {
+                    if (lr.result_rect.right > lr.result_rect.left && lr.result_rect.bottom > lr.result_rect.top) {
+                        prd->hasCover[i] = true;
+                        prd->coverRect[i] = lr.result_rect;
+                    }
+                }
+            }
+        }
+    }
+
+    extra->output->result_rect = in_result.result_rect;
+    extra->output->max_result_rect = in_result.max_result_rect;
+    extra->output->solid = FALSE;
+    extra->output->pre_render_data = prd.release();
+    extra->output->delete_pre_render_data_func = DeletePreRenderData;
+    return err;
 }
 
 // ------------------------------------------------------------------ smart render
@@ -494,6 +525,86 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
     return err;
 }
 
+// ------------------------------------------------------------------ auto covering slots
+// An effect can only read layers its own layer params point at, so "every layer above the excluded
+// one covers it" is done by driving the Covering Layer slots with expressions: slot k follows the
+// k-th layer with video below this adjustment layer, so reordering layers needs no update.
+// PreRender only checks out the slots that sit above an excluded layer.
+static std::vector<A_UTF16Char> utf16(const std::string& a) {
+    std::vector<A_UTF16Char> w(a.begin(), a.end());
+    w.push_back(0);
+    return w;
+}
+
+static std::string coverExpression(int k) {
+    char buf[512];
+    std::snprintf(buf, sizeof buf,
+                  "// Adjustment Exclude: auto covering layer %d\r"
+                  "var n = 0, L = null;\r"
+                  "for (var i = index + 1; i <= thisComp.numLayers; i++) {\r"
+                  "  var l = thisComp.layer(i);\r"
+                  "  if (l.hasVideo) { L = l; if (++n == %d) break; }\r"
+                  "}\r"
+                  "L ? L : thisLayer;",
+                  k, k);
+    return buf;
+}
+
+static void applyAutoCover(PF_InData* in_data, bool on) {
+    if (!g_aegpId) return;
+    try {
+        AEFX_SuiteScoper<AEGP_PFInterfaceSuite1> pfi(in_data, kAEGPPFInterfaceSuite, kAEGPPFInterfaceSuiteVersion1, nullptr);
+        AEFX_SuiteScoper<AEGP_StreamSuite5> ss(in_data, kAEGPStreamSuite, kAEGPStreamSuiteVersion5, nullptr);
+        AEFX_SuiteScoper<AEGP_EffectSuite4> es(in_data, kAEGPEffectSuite, kAEGPEffectSuiteVersion4, nullptr);
+        AEFX_SuiteScoper<AEGP_UtilitySuite6> us(in_data, kAEGPUtilitySuite, kAEGPUtilitySuiteVersion6, nullptr);
+        AEGP_EffectRefH effectH = nullptr;
+        if (pfi->AEGP_GetNewEffectForEffect(g_aegpId, in_data->effect_ref, &effectH) || !effectH) return;
+        us->AEGP_StartUndoGroup(on ? "Auto Covering Layers" : "Manual Covering Layers");
+        for (int i = 0; i < kNumCovers; i++) {
+            AEGP_StreamRefH streamH = nullptr;
+            if (ss->AEGP_GetNewEffectStreamByIndex(g_aegpId, effectH, P_COVER1 + i, &streamH) || !streamH) continue;
+            const std::string marker = "// Adjustment Exclude: auto covering layer";
+            std::string cur;
+            AEGP_MemHandle mh = nullptr;
+            if (!ss->AEGP_GetExpression(g_aegpId, streamH, &mh) && mh) {
+                AEFX_SuiteScoper<AEGP_MemorySuite1> ms(in_data, kAEGPMemorySuite, kAEGPMemorySuiteVersion1, nullptr);
+                A_UTF16Char* p = nullptr;
+                ms->AEGP_LockMemHandle(mh, (void**)&p);
+                for (; p && *p; p++) cur.push_back((char)(*p < 128 ? *p : '?'));
+                ms->AEGP_UnlockMemHandle(mh);
+                ms->AEGP_FreeMemHandle(mh);
+            }
+            bool ours = cur.compare(0, marker.size(), marker) == 0;
+            if (on) {
+                // keep a user's own expression on a slot; replace empty or our own ones
+                if (cur.empty() || ours) {
+                    std::string e = coverExpression(i + 1);
+                    if (cur != e) ss->AEGP_SetExpression(g_aegpId, streamH, utf16(e).data());
+                    ss->AEGP_SetExpressionState(g_aegpId, streamH, TRUE);
+                }
+            } else if (ours) {
+                ss->AEGP_SetExpression(g_aegpId, streamH, utf16("").data());
+                ss->AEGP_SetExpressionState(g_aegpId, streamH, FALSE);
+            }
+            ss->AEGP_DisposeStream(streamH);
+        }
+        us->AEGP_EndUndoGroup();
+        es->AEGP_DisposeEffect(effectH);
+    } catch (...) {
+    }
+}
+
+static PF_Err UserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[],
+                               const PF_UserChangedParamExtra* extra) {
+    int idx = extra ? extra->param_index : -1;
+    bool on = params[P_AUTO_COVER]->u.bd.value != 0;
+    if (idx == P_AUTO_COVER || (on && idx >= P_LAYER1 && idx < P_LAYER1 + kNumLayers)) {
+        applyAutoCover(in_data, on);
+        out_data->out_flags |= PF_OutFlag_FORCE_RERENDER;
+    }
+    return PF_Err_NONE;
+}
+
 // ------------------------------------------------------------------ entry
 extern "C" DllExport PF_Err PluginDataEntryFunction2(PF_PluginDataPtr inPtr, PF_PluginDataCB2 inPluginDataCallBackPtr,
                                                      SPBasicSuite* inSPBasicSuitePtr, const char* inHostName,
@@ -514,6 +625,9 @@ extern "C" DllExport PF_Err EffectMain(PF_Cmd cmd, PF_InData* in_data, PF_OutDat
             case PF_Cmd_PARAMS_SETUP: err = ParamsSetup(in_data, out_data, params, output); break;
             case PF_Cmd_SMART_PRE_RENDER: err = PreRender(in_data, out_data, (PF_PreRenderExtra*)extra); break;
             case PF_Cmd_SMART_RENDER: err = SmartRender(in_data, out_data, (PF_SmartRenderExtra*)extra); break;
+            case PF_Cmd_USER_CHANGED_PARAM:
+                err = UserChangedParam(in_data, out_data, params, (const PF_UserChangedParamExtra*)extra);
+                break;
             default: break;
         }
     } catch (PF_Err& thrown) {

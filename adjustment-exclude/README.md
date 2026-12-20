@@ -15,15 +15,18 @@ visibility.
 | Amount | 100% = fully original, lower values blend back toward the adjusted look. |
 | Use Layer Opacity | Respect the excluded layer's Opacity (on by default). |
 | View | *Result*, *Exclusion Matte* (white where a layer is restored) or *Excluded Layers Only*. |
-| Covering Layers 1-5 | Layers that sit **in front of** an excluded layer (between it and the adjustment layer). Where they cover it, the excluded layer is not restored, so they stay in front and keep the adjustment. |
+| Covering Layers > Auto: All Layers Above | On by default. Every layer between an excluded layer and the adjustment layer stays in front of it and keeps the adjustment. Picking an Exclude Layer fills the 16 Covering Layer slots with expressions that follow the 16 layers right below the adjustment layer, so reordering layers needs no update. |
+| Covering Layer 1-16 | With Auto off, pick the covering layers by hand. A slot that already has your own expression is left alone. |
 
 Skipped automatically: layers above the adjustment layer (they are already unaffected), hidden or
 solo-excluded layers, layers outside their in/out points, and other adjustment layers.
 
 Limits:
 - The excluded layer is drawn with Normal blending; its blend mode and track matte are ignored.
-- Layers between the excluded layer and the adjustment layer that overlap it must be added under
-  *Covering Layers*, otherwise the excluded layer is drawn over them. Semi-transparent overlaps are approximate.
+- Auto covering follows the 16 layers right below the adjustment layer; a layer further down that sits
+  in front of an excluded layer needs a manual slot (or move the adjustment layer closer).
+  Semi-transparent overlaps are approximate, and a covering layer's track matte is ignored.
+- Effects applied in 1.1: pick an Exclude Layer again once to switch the auto slots on.
 - Adjustments that spread pixels (blur, glow) still bleed the layer's blurred edge around it.
 - Motion blur of the excluded layer is not reproduced.
 
