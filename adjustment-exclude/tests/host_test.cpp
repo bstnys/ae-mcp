@@ -118,7 +118,7 @@ static PF_Err checkout_layer(PF_ProgPtr, PF_ParamIndex index, A_long, const PF_R
     PF_LRect full;
     if (index == 0) full = g_inRect;
     else if (index == 1) full = g_exRect;
-    else if (index == 10 && S.hasCover) full = g_covRect;
+    else if (index == 11 && S.hasCover) full = g_covRect;
     else return PF_Err_NONE;  // empty layer params: empty rect
     r->max_result_rect = full;
     r->result_rect.left = std::max(full.left, req->rect.left);
@@ -178,8 +178,8 @@ static A_Err GetNewEffectStreamByIndex(AEGP_PluginID, AEGP_EffectRefH, PF_ParamI
 static A_Err DisposeStream(AEGP_StreamRefH) { g_streams--; return 0; }
 static A_Err GetNewStreamValue(AEGP_PluginID, AEGP_StreamRefH s, AEGP_LTimeMode, const A_Time*, A_Boolean, AEGP_StreamValue2* v) {
     v->streamH = s;
-    // only Exclude Layer 1 (param 1) and Covering Layer 1 (param 10) are set
-    v->val.layer_id = ((intptr_t)s == 0x101) ? 42 : (((intptr_t)s == 0x10A && S.hasCover) ? 43 : 0);
+    // only Exclude Layer 1 (param 1) and Covering Layer 1 (param 11) are set
+    v->val.layer_id = ((intptr_t)s == 0x101) ? 42 : (((intptr_t)s == 0x10B && S.hasCover) ? 43 : 0);
     return 0;
 }
 static A_Err DisposeStreamValue(AEGP_StreamValue2*) { return 0; }
