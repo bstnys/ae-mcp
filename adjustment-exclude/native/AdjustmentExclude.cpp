@@ -527,64 +527,85 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
 
 // ------------------------------------------------------------------ auto covering slots
 // An effect can only read layers its own layer params point at, so "every layer above the excluded
-// one covers it" is done by driving the Covering Layer slots with expressions: slot k follows the
-// k-th layer with video below this adjustment layer, so reordering layers needs no update.
-// PreRender only checks out the slots that sit above an excluded layer.
-static std::vector<A_UTF16Char> utf16(const std::string& a) {
-    std::vector<A_UTF16Char> w(a.begin(), a.end());
-    w.push_back(0);
-    return w;
+// one covers it" is done by filling the Covering Layer slots with the layers right below this
+// adjustment layer whenever an Exclude Layer (or the Auto checkbox) changes. Layer params cannot
+// carry expressions (they cannot vary over time), so the slots hold plain layer picks; PreRender
+// re-checks the live stacking order and only uses slots that sit above an excluded layer, so
+// reordering those layers keeps working.
+static AEGP_LayerIDVal effectLayerParamId(const AEGP_StreamSuite5* ss, AEGP_EffectRefH effectH, int paramIndex,
+                                          const A_Time& t) {
+    AEGP_LayerIDVal id = AEGP_LayerIDVal_NONE;
+    AEGP_StreamRefH streamH = nullptr;
+    if (!ss->AEGP_GetNewEffectStreamByIndex(g_aegpId, effectH, paramIndex, &streamH) && streamH) {
+        AEGP_StreamValue2 v;
+        std::memset(&v, 0, sizeof v);
+        if (!ss->AEGP_GetNewStreamValue(g_aegpId, streamH, AEGP_LTimeMode_CompTime, &t, TRUE, &v)) {
+            id = v.val.layer_id;
+            ss->AEGP_DisposeStreamValue(&v);
+        }
+        ss->AEGP_DisposeStream(streamH);
+    }
+    return id;
 }
 
-static std::string coverExpression(int k) {
-    char buf[512];
-    std::snprintf(buf, sizeof buf,
-                  "// Adjustment Exclude: auto covering layer %d\r"
-                  "var n = 0, L = null;\r"
-                  "for (var i = index + 1; i <= thisComp.numLayers; i++) {\r"
-                  "  var l = thisComp.layer(i);\r"
-                  "  if (l.hasVideo) { L = l; if (++n == %d) break; }\r"
-                  "}\r"
-                  "L ? L : thisLayer;",
-                  k, k);
-    return buf;
-}
-
-static void applyAutoCover(PF_InData* in_data, bool on) {
+static void applyAutoCover(PF_InData* in_data) {
     if (!g_aegpId) return;
     try {
         AEFX_SuiteScoper<AEGP_PFInterfaceSuite1> pfi(in_data, kAEGPPFInterfaceSuite, kAEGPPFInterfaceSuiteVersion1, nullptr);
+        AEFX_SuiteScoper<AEGP_LayerSuite8> ls(in_data, kAEGPLayerSuite, kAEGPLayerSuiteVersion8, nullptr);
         AEFX_SuiteScoper<AEGP_StreamSuite5> ss(in_data, kAEGPStreamSuite, kAEGPStreamSuiteVersion5, nullptr);
         AEFX_SuiteScoper<AEGP_EffectSuite4> es(in_data, kAEGPEffectSuite, kAEGPEffectSuiteVersion4, nullptr);
         AEFX_SuiteScoper<AEGP_UtilitySuite6> us(in_data, kAEGPUtilitySuite, kAEGPUtilitySuiteVersion6, nullptr);
+
+        AEGP_LayerH self = nullptr;
+        AEGP_CompH comp = nullptr;
+        if (pfi->AEGP_GetEffectLayer(in_data->effect_ref, &self) || !self) return;
+        if (ls->AEGP_GetLayerParentComp(self, &comp) || !comp) return;
+        A_long selfIndex = 0, numLayers = 0;
+        ls->AEGP_GetLayerIndex(self, &selfIndex);
+        ls->AEGP_GetCompNumLayers(comp, &numLayers);
+        A_Time t = {0, 1};
+        pfi->AEGP_ConvertEffectToCompTime(in_data->effect_ref, in_data->current_time, in_data->time_scale, &t);
+
         AEGP_EffectRefH effectH = nullptr;
         if (pfi->AEGP_GetNewEffectForEffect(g_aegpId, in_data->effect_ref, &effectH) || !effectH) return;
-        us->AEGP_StartUndoGroup(on ? "Auto Covering Layers" : "Manual Covering Layers");
+
+        std::vector<AEGP_LayerIDVal> excluded;
+        for (int i = 0; i < kNumLayers; i++) {
+            AEGP_LayerIDVal id = effectLayerParamId(ss.get(), effectH, P_LAYER1 + i, t);
+            if (id != AEGP_LayerIDVal_NONE) excluded.push_back(id);
+        }
+
+        // the layers right below us (closest first): those are the ones that can sit in front
+        std::vector<AEGP_LayerIDVal> picks;
+        for (A_long i = selfIndex + 1; i < numLayers && (int)picks.size() < kNumCovers; i++) {
+            AEGP_LayerH lh = nullptr;
+            if (ls->AEGP_GetCompLayerByIndex(comp, i, &lh) || !lh) continue;
+            AEGP_ObjectType ot = AEGP_ObjectType_NONE;
+            ls->AEGP_GetLayerObjectType(lh, &ot);
+            if (ot != AEGP_ObjectType_AV && ot != AEGP_ObjectType_TEXT && ot != AEGP_ObjectType_VECTOR) continue;
+            AEGP_LayerFlags flags = 0;
+            ls->AEGP_GetLayerFlags(lh, &flags);
+            if (flags & (AEGP_LayerFlag_ADJUSTMENT_LAYER | AEGP_LayerFlag_NULL_LAYER)) continue;
+            AEGP_LayerIDVal id = AEGP_LayerIDVal_NONE;
+            if (ls->AEGP_GetLayerID(lh, &id) || id == AEGP_LayerIDVal_NONE) continue;
+            if (std::find(excluded.begin(), excluded.end(), id) != excluded.end()) continue;
+            picks.push_back(id);
+        }
+
+        us->AEGP_StartUndoGroup("Auto Covering Layers");
         for (int i = 0; i < kNumCovers; i++) {
             AEGP_StreamRefH streamH = nullptr;
             if (ss->AEGP_GetNewEffectStreamByIndex(g_aegpId, effectH, P_COVER1 + i, &streamH) || !streamH) continue;
-            const std::string marker = "// Adjustment Exclude: auto covering layer";
-            std::string cur;
-            AEGP_MemHandle mh = nullptr;
-            if (!ss->AEGP_GetExpression(g_aegpId, streamH, &mh) && mh) {
-                AEFX_SuiteScoper<AEGP_MemorySuite1> ms(in_data, kAEGPMemorySuite, kAEGPMemorySuiteVersion1, nullptr);
-                A_UTF16Char* p = nullptr;
-                ms->AEGP_LockMemHandle(mh, (void**)&p);
-                for (; p && *p; p++) cur.push_back((char)(*p < 128 ? *p : '?'));
-                ms->AEGP_UnlockMemHandle(mh);
-                ms->AEGP_FreeMemHandle(mh);
-            }
-            bool ours = cur.compare(0, marker.size(), marker) == 0;
-            if (on) {
-                // keep a user's own expression on a slot; replace empty or our own ones
-                if (cur.empty() || ours) {
-                    std::string e = coverExpression(i + 1);
-                    if (cur != e) ss->AEGP_SetExpression(g_aegpId, streamH, utf16(e).data());
-                    ss->AEGP_SetExpressionState(g_aegpId, streamH, TRUE);
+            AEGP_StreamValue2 v;
+            std::memset(&v, 0, sizeof v);
+            if (!ss->AEGP_GetNewStreamValue(g_aegpId, streamH, AEGP_LTimeMode_CompTime, &t, TRUE, &v)) {
+                AEGP_LayerIDVal want = i < (int)picks.size() ? picks[i] : AEGP_LayerIDVal_NONE;
+                if (v.val.layer_id != want) {
+                    v.val.layer_id = want;
+                    ss->AEGP_SetStreamValue(g_aegpId, streamH, &v);
                 }
-            } else if (ours) {
-                ss->AEGP_SetExpression(g_aegpId, streamH, utf16("").data());
-                ss->AEGP_SetExpressionState(g_aegpId, streamH, FALSE);
+                ss->AEGP_DisposeStreamValue(&v);
             }
             ss->AEGP_DisposeStream(streamH);
         }
@@ -598,8 +619,8 @@ static PF_Err UserChangedParam(PF_InData* in_data, PF_OutData* out_data, PF_Para
                                const PF_UserChangedParamExtra* extra) {
     int idx = extra ? extra->param_index : -1;
     bool on = params[P_AUTO_COVER]->u.bd.value != 0;
-    if (idx == P_AUTO_COVER || (on && idx >= P_LAYER1 && idx < P_LAYER1 + kNumLayers)) {
-        applyAutoCover(in_data, on);
+    if (on && (idx == P_AUTO_COVER || (idx >= P_LAYER1 && idx < P_LAYER1 + kNumLayers))) {
+        applyAutoCover(in_data);
         out_data->out_flags |= PF_OutFlag_FORCE_RERENDER;
     }
     return PF_Err_NONE;

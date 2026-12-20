@@ -9,11 +9,11 @@
 
 #define AXL_MAJOR 1
 #define AXL_MINOR 2
-#define AXL_BUG 0
+#define AXL_BUG 1
 #define AXL_STAGE 3   /* PF_Stage_RELEASE */
 #define AXL_BUILD 1
-/* PF_VERSION(1,2,0,3,1) = (1<<19)|(2<<15)|(0<<11)|(3<<9)|1 */
-#define AXL_VERSION_LONG 591361
+/* PF_VERSION(1,2,1,3,1) = (1<<19)|(2<<15)|(1<<11)|(3<<9)|1 */
+#define AXL_VERSION_LONG 593409
 
 /* PF_OutFlag_DEEP_COLOR_AWARE */
 #define AXL_OUTFLAGS 0x02000000

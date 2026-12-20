@@ -33,8 +33,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Adjustment Exclude</string>
   <key>CFBundlePackageType</key><string>eFKT</string>
   <key>CFBundleSignature</key><string>FXTC</string>
-  <key>CFBundleShortVersionString</key><string>1.2.0</string>
-  <key>CFBundleVersion</key><string>1.2.0</string>
+  <key>CFBundleShortVersionString</key><string>1.2.1</string>
+  <key>CFBundleVersion</key><string>1.2.1</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict>
 </plist>
