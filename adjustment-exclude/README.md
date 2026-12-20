@@ -15,13 +15,15 @@ visibility.
 | Amount | 100% = fully original, lower values blend back toward the adjusted look. |
 | Use Layer Opacity | Respect the excluded layer's Opacity (on by default). |
 | View | *Result*, *Exclusion Matte* (white where a layer is restored) or *Excluded Layers Only*. |
+| Covering Layers 1-5 | Layers that sit **in front of** an excluded layer (between it and the adjustment layer). Where they cover it, the excluded layer is not restored, so they stay in front and keep the adjustment. |
 
 Skipped automatically: layers above the adjustment layer (they are already unaffected), hidden or
 solo-excluded layers, layers outside their in/out points, and other adjustment layers.
 
-Limits (same as moving the layer above the adjustment layer):
+Limits:
 - The excluded layer is drawn with Normal blending; its blend mode and track matte are ignored.
-- Anything between the excluded layer and the adjustment layer that covers it ends up underneath it.
+- Layers between the excluded layer and the adjustment layer that overlap it must be added under
+  *Covering Layers*, otherwise the excluded layer is drawn over them. Semi-transparent overlaps are approximate.
 - Adjustments that spread pixels (blur, glow) still bleed the layer's blurred edge around it.
 - Motion blur of the excluded layer is not reproduced.
 

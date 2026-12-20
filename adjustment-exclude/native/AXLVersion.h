@@ -8,12 +8,12 @@
 #define AXL_CATEGORY "Utility"
 
 #define AXL_MAJOR 1
-#define AXL_MINOR 0
+#define AXL_MINOR 1
 #define AXL_BUG 0
 #define AXL_STAGE 3   /* PF_Stage_RELEASE */
 #define AXL_BUILD 1
-/* PF_VERSION(1,0,0,3,1) = (1<<19)|(0<<15)|(0<<11)|(3<<9)|1 */
-#define AXL_VERSION_LONG 525825
+/* PF_VERSION(1,1,0,3,1) = (1<<19)|(1<<15)|(0<<11)|(3<<9)|1 */
+#define AXL_VERSION_LONG 558593
 
 /* PF_OutFlag_DEEP_COLOR_AWARE */
 #define AXL_OUTFLAGS 0x02000000
