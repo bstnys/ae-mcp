@@ -82,6 +82,7 @@ struct Source {
     Img img;
     H3 outToSrc;         // output layer coords (continuous) -> source layer coords (continuous)
     float amount = 1.f;  // opacity * effect amount
+    long stack = 0;      // AE layer index (1 = top of the comp); smaller = higher up
 };
 
 enum View { VIEW_RESULT = 0, VIEW_MATTE = 1, VIEW_EXCLUDED_ONLY = 2 };
@@ -150,24 +151,45 @@ inline bool sampleSource(const Source& src, int px, int py, int dstOx, int dstOy
 
 // Composite every source (ordered bottom to top) over dst in place.
 // dst is premultiplied RGBA float, w*h, pixel (0,0) at layer coordinate (dstOx, dstOy).
-inline void composite(Img dst, const std::vector<Source>& sources, int view, int threads = 0) {
+// occluders: layers that sit above some of the sources (but below the adjustment layer). Where they
+// cover a source, that source is not restored, so the occluder keeps its place in front of it.
+inline void composite(Img dst, const std::vector<Source>& sources, int view,
+                      const std::vector<Source>& occluders = std::vector<Source>(), int threads = 0) {
     if (dst.w <= 0 || dst.h <= 0) return;
     if (threads <= 0) threads = (int)std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
     threads = std::max(1, std::min(threads, dst.h));
     auto work = [&](int y0, int y1) {
         float s[4];
+        std::vector<float> occA(occluders.size());
         for (int y = y0; y < y1; y++) {
             float* row = dst.data + (size_t)y * dst.stride;
             for (int x = 0; x < dst.w; x++) {
                 float* d = row + (size_t)x * 4;
                 // ex = the restored layers composited on their own; m = combined coverage
                 float ex[4] = {0, 0, 0, 0};
+                bool occSampled = false;
                 for (const Source& src : sources) {
                     if (src.amount <= 0.f) continue;
                     if (!sampleSource(src, x, y, dst.ox, dst.oy, s)) continue;
-                    float a = std::min(1.f, std::max(0.f, s[3] * src.amount));
-                    if (a <= 0.f) continue;
+                    if (s[3] <= 0.f) continue;
                     float k = src.amount;
+                    if (!occluders.empty()) {
+                        if (!occSampled) {
+                            float t[4];
+                            for (size_t i = 0; i < occluders.size(); i++) {
+                                occA[i] = 0.f;
+                                if (sampleSource(occluders[i], x, y, dst.ox, dst.oy, t))
+                                    occA[i] = std::min(1.f, std::max(0.f, t[3] * occluders[i].amount));
+                            }
+                            occSampled = true;
+                        }
+                        float vis = 1.f;
+                        for (size_t i = 0; i < occluders.size(); i++)
+                            if (occluders[i].stack < src.stack) vis *= 1.f - occA[i];
+                        k *= vis;
+                    }
+                    float a = std::min(1.f, std::max(0.f, s[3] * k));
+                    if (a <= 0.f) continue;
                     for (int c = 0; c < 4; c++) ex[c] = s[c] * k + ex[c] * (1.f - a);  // premultiplied "over"
                 }
                 float ea = std::min(1.f, std::max(0.f, ex[3]));

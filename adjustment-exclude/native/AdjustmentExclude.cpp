@@ -19,6 +19,7 @@
 #include "AXLVersion.h"
 
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <memory>
 
@@ -37,8 +38,10 @@ enum {
     P_AMOUNT,
     P_USE_OPACITY,
     P_VIEW,
+    T_COVER, P_COVER1, P_COVER2, P_COVER3, P_COVER4, P_COVER5, E_COVER,
     NUM_PARAMS
 };
+static const int kNumCovers = 5;
 static const int kNumLayers = 5;
 enum { VIEWP_RESULT = 1, VIEWP_MATTE, VIEWP_ONLY };
 
@@ -80,6 +83,16 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PF_ADD_CHECKBOXX("Use Layer Opacity", TRUE, 0, P_USE_OPACITY);
     AEFX_CLR_STRUCT(def);
     PF_ADD_POPUP("View", 3, VIEWP_RESULT, "Result|Exclusion Matte|Excluded Layers Only", P_VIEW);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_TOPIC("Covering Layers (stay adjusted)", T_COVER);
+    static const char* covers[kNumCovers] = {"Covering Layer 1", "Covering Layer 2", "Covering Layer 3",
+                                             "Covering Layer 4", "Covering Layer 5"};
+    for (int i = 0; i < kNumCovers; i++) {
+        AEFX_CLR_STRUCT(def);
+        PF_ADD_LAYER(covers[i], PF_LayerDefault_NONE, P_COVER1 + i);
+    }
+    AEFX_CLR_STRUCT(def);
+    PF_END_TOPIC(E_COVER);
     out_data->num_params = NUM_PARAMS;
     return PF_Err_NONE;
 }
@@ -182,6 +195,8 @@ struct PreRenderData {
     PF_LRect outRect;
     bool has[kNumLayers] = {};
     PF_LRect rect[kNumLayers];
+    bool hasCover[kNumCovers] = {};
+    PF_LRect coverRect[kNumCovers];
 };
 static void DeletePreRenderData(void* p) { delete reinterpret_cast<PreRenderData*>(p); }
 
@@ -223,6 +238,17 @@ static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderEx
                 }
             }
         }
+        for (int i = 0; i < kNumCovers; i++) {
+            PF_CheckoutResult lr;
+            AEFX_CLR_STRUCT(lr);
+            if (!extra->cb->checkout_layer(in_data->effect_ref, P_COVER1 + i, 1 + kNumLayers + i, &lreq,
+                                           in_data->current_time, in_data->time_step, in_data->time_scale, &lr)) {
+                if (lr.result_rect.right > lr.result_rect.left && lr.result_rect.bottom > lr.result_rect.top) {
+                    prd->hasCover[i] = true;
+                    prd->coverRect[i] = lr.result_rect;
+                }
+            }
+        }
     }
 
     extra->output->result_rect = in_result.result_rect;
@@ -236,6 +262,7 @@ static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderEx
 // ------------------------------------------------------------------ layer lookup
 struct LayerInfo {
     bool ok = false;
+    AEGP_LayerIDVal id = AEGP_LayerIDVal_NONE;
     A_long stackIndex = 0;
     double opacity = 1.0;
     H3 layerToComp;  // full-res layer px -> comp px
@@ -346,6 +373,7 @@ static LayerInfo layerInfo(PF_InData* in_data, const HostContext& hc, int paramI
             li.layerToComp = layer2D(Ld);
         }
         li.stackIndex = idx;
+        li.id = id;
         li.ok = true;
     } catch (...) {
         li.ok = false;
@@ -392,6 +420,7 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
 
     std::vector<std::vector<float>> bufs;
     std::vector<std::pair<A_long, Source>> srcs;
+    std::vector<Source> covers;
     bool anyLayer = false;
     for (int i = 0; i < kNumLayers; i++) anyLayer |= prd->has[i];
     if (anyLayer) {
@@ -400,29 +429,52 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
             double dsx = dsOf(in_data->downsample_x), dsy = dsOf(in_data->downsample_y);
             H3 S = H3::scale(dsx, dsy), Sinv = H3::scale(1.0 / dsx, 1.0 / dsy);
             H3 outToComp = hc.selfToComp * Sinv;
-            bufs.reserve(kNumLayers);
-            for (int i = 0; i < kNumLayers; i++) {
-                if (!prd->has[i]) continue;
-                LayerInfo li = layerInfo(in_data, hc, P_LAYER1 + i);
-                if (!li.ok) continue;
+            bufs.reserve(kNumLayers + kNumCovers);
+            auto load = [&](int paramIndex, int checkoutId, const PF_LRect& rect, double amt, LayerInfo& li,
+                            Source& s) -> bool {
+                li = layerInfo(in_data, hc, paramIndex);
+                if (!li.ok) return false;
                 H3 compToLayer;
-                if (!li.layerToComp.invert(compToLayer)) continue;
+                if (!li.layerToComp.invert(compToLayer)) return false;
                 PF_EffectWorld* lw = nullptr;
-                if (extra->cb->checkout_layer_pixels(in_data->effect_ref, 1 + i, &lw) || !lw || lw->width <= 0 ||
+                if (extra->cb->checkout_layer_pixels(in_data->effect_ref, checkoutId, &lw) || !lw || lw->width <= 0 ||
                     lw->height <= 0)
-                    continue;
+                    return false;
                 bufs.emplace_back();
                 toFloat(lw, fmt, bufs.back());
-                Source s;
                 s.img.data = bufs.back().data();
                 s.img.w = lw->width;
                 s.img.h = lw->height;
                 s.img.stride = (long)lw->width * 4;
-                s.img.ox = prd->rect[i].left;
-                s.img.oy = prd->rect[i].top;
+                s.img.ox = rect.left;
+                s.img.oy = rect.top;
                 s.outToSrc = S * compToLayer * outToComp;
+                s.amount = (float)amt;
+                s.stack = li.stackIndex;
+                return true;
+            };
+            std::vector<AEGP_LayerIDVal> excludedIds;
+            long lowest = 0;  // highest stack index among excluded layers
+            for (int i = 0; i < kNumLayers; i++) {
+                if (!prd->has[i]) continue;
+                LayerInfo li;
+                Source s;
+                if (!load(P_LAYER1 + i, 1 + i, prd->rect[i], 1.0, li, s)) continue;
                 s.amount = (float)(amount * (useOpacity ? li.opacity : 1.0));
+                excludedIds.push_back(li.id);
+                lowest = std::max(lowest, (long)li.stackIndex);
                 srcs.emplace_back(li.stackIndex, s);
+            }
+            for (int i = 0; i < kNumCovers && !srcs.empty(); i++) {
+                if (!prd->hasCover[i]) continue;
+                LayerInfo li;
+                Source s;
+                if (!load(P_COVER1 + i, 1 + kNumLayers + i, prd->coverRect[i], 1.0, li, s)) continue;
+                s.amount = (float)li.opacity;
+                // a layer that is itself excluded, or below every excluded layer, covers nothing
+                if (std::find(excludedIds.begin(), excludedIds.end(), li.id) != excludedIds.end()) continue;
+                if (li.stackIndex >= lowest) continue;
+                covers.push_back(s);
             }
         }
     }
@@ -434,7 +486,7 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
 
     if (PF_ABORT(in_data)) return PF_Interrupt_CANCEL;
     try {
-        composite(d, ordered, view);
+        composite(d, ordered, view, covers);
     } catch (...) {
         return PF_Err_OUT_OF_MEMORY;
     }

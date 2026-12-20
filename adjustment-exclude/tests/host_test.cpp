@@ -36,6 +36,10 @@ struct Scenario {
     int exW = 160, exH = 100;       // excluded layer full-res size
     int exPadL = 12, exPadT = 7;    // effect-expanded border around the excluded layer (full res)
     bool expectRestore = true;
+    bool hasCover = false;          // "Covering Layer 1": an opaque rectangle
+    double cover[4][4];
+    A_long coverIndex = 2;
+    int covW = 120, covH = 400;
 };
 static Scenario S;
 static const int CW = 640, CH = 400;  // comp / adjustment layer size
@@ -101,7 +105,9 @@ static void getPx(const PF_EffectWorld& w, int x, int y, float c[4]) {
     else { const PF_Pixel8* p = (const PF_Pixel8*)row + x; c[0] = p->red / 255.f; c[1] = p->green / 255.f; c[2] = p->blue / 255.f; c[3] = p->alpha / 255.f; }
 }
 
-static PF_LRect g_inRect, g_exRect;
+static PF_LRect g_inRect, g_exRect, g_covRect;
+static PF_EffectWorld g_cov;
+static std::vector<char> g_covBuf;
 static PF_Err GetPixelFormat(const PF_EffectWorld*, PF_PixelFormat* f) {
     *f = S.bpc == 32 ? PF_PixelFormat_ARGB128 : (S.bpc == 16 ? PF_PixelFormat_ARGB64 : PF_PixelFormat_ARGB32);
     return PF_Err_NONE;
@@ -112,6 +118,7 @@ static PF_Err checkout_layer(PF_ProgPtr, PF_ParamIndex index, A_long, const PF_R
     PF_LRect full;
     if (index == 0) full = g_inRect;
     else if (index == 1) full = g_exRect;
+    else if (index == 10 && S.hasCover) full = g_covRect;
     else return PF_Err_NONE;  // empty layer params: empty rect
     r->max_result_rect = full;
     r->result_rect.left = std::max(full.left, req->rect.left);
@@ -127,6 +134,7 @@ static PF_Err checkout_layer(PF_ProgPtr, PF_ParamIndex index, A_long, const PF_R
 static PF_Err checkout_layer_pixels(PF_ProgPtr, A_long id, PF_EffectWorld** w) {
     if (id == 0) { *w = &g_in; return PF_Err_NONE; }
     if (id == 1) { *w = &g_ex; return PF_Err_NONE; }
+    if (id == 6 && S.hasCover) { *w = &g_cov; return PF_Err_NONE; }
     return PF_Err_BAD_CALLBACK_PARAM;
 }
 static PF_Err checkin_layer_pixels(PF_ProgPtr, A_long) { return PF_Err_NONE; }
@@ -136,6 +144,7 @@ static PF_Err checkout_output(PF_ProgPtr, PF_EffectWorld** w) { *w = &g_out; ret
 #define SELF ((AEGP_LayerH)0x11)
 #define EXL ((AEGP_LayerH)0x22)
 #define COMP ((AEGP_CompH)0x33)
+#define COV ((AEGP_LayerH)0x55)
 static void toA(const double m[4][4], A_Matrix4* o) { for (int i = 0; i < 16; i++) o->mat[i / 4][i % 4] = m[i / 4][i % 4]; }
 static A_Err GetEffectLayer(PF_ProgPtr, AEGP_LayerH* l) { *l = SELF; return 0; }
 static A_Err ConvertEffectToCompTime(PF_ProgPtr, A_long t, A_u_long s, A_Time* ct) { ct->value = t; ct->scale = s; return 0; }
@@ -150,13 +159,16 @@ static A_Err GetEffectCameraMatrix(PF_ProgPtr, const A_Time*, A_Matrix4* m, A_Fp
 static A_Err GetNewEffectForEffect(AEGP_PluginID, PF_ProgPtr, AEGP_EffectRefH* e) { *e = (AEGP_EffectRefH)0x44; return 0; }
 static A_Err DisposeEffect(AEGP_EffectRefH) { return 0; }
 static A_Err RegisterWithAEGP(AEGP_GlobalRefcon, const A_char*, AEGP_PluginID* id) { *id = 7; return 0; }
-static A_Err GetLayerToWorldXform(AEGP_LayerH l, const A_Time*, A_Matrix4* m) { toA(l == SELF ? S.self : S.ex, m); return 0; }
+static A_Err GetLayerToWorldXform(AEGP_LayerH l, const A_Time*, A_Matrix4* m) { toA(l == SELF ? S.self : (l == COV ? S.cover : S.ex), m); return 0; }
 static A_Err GetLayerParentComp(AEGP_LayerH, AEGP_CompH* c) { *c = COMP; return 0; }
-static A_Err GetLayerIndex(AEGP_LayerH l, A_long* i) { *i = l == SELF ? S.selfIndex : S.exIndex; return 0; }
-static A_Err GetLayerFromLayerID(AEGP_CompH, AEGP_LayerIDVal id, AEGP_LayerH* l) { *l = id == 42 ? EXL : nullptr; return id == 42 ? 0 : 1; }
-static A_Err IsLayerVideoReallyOn(AEGP_LayerH, A_Boolean* on) { *on = !S.exHidden; return 0; }
+static A_Err GetLayerIndex(AEGP_LayerH l, A_long* i) { *i = l == SELF ? S.selfIndex : (l == COV ? S.coverIndex : S.exIndex); return 0; }
+static A_Err GetLayerFromLayerID(AEGP_CompH, AEGP_LayerIDVal id, AEGP_LayerH* l) {
+    *l = id == 42 ? EXL : (id == 43 ? COV : nullptr);
+    return *l ? 0 : 1;
+}
+static A_Err IsLayerVideoReallyOn(AEGP_LayerH l, A_Boolean* on) { *on = l == COV ? TRUE : !S.exHidden; return 0; }
 static A_Err IsVideoActive(AEGP_LayerH, AEGP_LTimeMode, const A_Time*, A_Boolean* a) { *a = TRUE; return 0; }
-static A_Err GetLayerFlags(AEGP_LayerH, AEGP_LayerFlags* f) { *f = S.ex3D ? AEGP_LayerFlag_LAYER_IS_3D : 0; return 0; }
+static A_Err GetLayerFlags(AEGP_LayerH l, AEGP_LayerFlags* f) { *f = (l == EXL && S.ex3D) ? AEGP_LayerFlag_LAYER_IS_3D : 0; return 0; }
 static int g_streams = 0;
 static A_Err GetNewEffectStreamByIndex(AEGP_PluginID, AEGP_EffectRefH, PF_ParamIndex i, AEGP_StreamRefH* s) {
     *s = (AEGP_StreamRefH)(intptr_t)(0x100 + i);
@@ -166,14 +178,15 @@ static A_Err GetNewEffectStreamByIndex(AEGP_PluginID, AEGP_EffectRefH, PF_ParamI
 static A_Err DisposeStream(AEGP_StreamRefH) { g_streams--; return 0; }
 static A_Err GetNewStreamValue(AEGP_PluginID, AEGP_StreamRefH s, AEGP_LTimeMode, const A_Time*, A_Boolean, AEGP_StreamValue2* v) {
     v->streamH = s;
-    v->val.layer_id = ((intptr_t)s == 0x101) ? 42 : 0;  // only Exclude Layer 1 is set
+    // only Exclude Layer 1 (param 1) and Covering Layer 1 (param 10) are set
+    v->val.layer_id = ((intptr_t)s == 0x101) ? 42 : (((intptr_t)s == 0x10A && S.hasCover) ? 43 : 0);
     return 0;
 }
 static A_Err DisposeStreamValue(AEGP_StreamValue2*) { return 0; }
-static A_Err GetLayerStreamValue(AEGP_LayerH, AEGP_LayerStream which, AEGP_LTimeMode, const A_Time*, A_Boolean,
+static A_Err GetLayerStreamValue(AEGP_LayerH lh, AEGP_LayerStream which, AEGP_LTimeMode, const A_Time*, A_Boolean,
                                  AEGP_StreamVal2* v, AEGP_StreamType*) {
     if (which != AEGP_LayerStream_OPACITY) return 1;
-    v->one_d = S.opacity;
+    v->one_d = lh == COV ? 100 : S.opacity;
     return 0;
 }
 
@@ -271,6 +284,13 @@ static void run(const Scenario& sc) {
             setPx(g_ex, i, j, c);
         }
 
+    if (S.hasCover) {
+        g_covRect = {0, 0, S.covW / S.ds, S.covH / S.ds};
+        makeWorld(g_cov, g_covBuf, g_covRect.right, g_covRect.bottom);
+        const float white[4] = {1, 1, 1, 1};
+        for (int j = 0; j < g_covRect.bottom; j++) for (int i = 0; i < g_covRect.right; i++) setPx(g_cov, i, j, white);
+    }
+
     PF_PreRenderInput pri;
     memset(&pri, 0, sizeof pri);
     pri.output_request.rect = g_inRect;
@@ -317,8 +337,18 @@ static void run(const Scenario& sc) {
             float got[4], lc[4], want[4];
             getPx(g_out, ox, oy, got);
             layerColor(u, v, lc);
+            bool covered = false;
+            if (S.hasCover && S.coverIndex > S.selfIndex && S.coverIndex < S.exIndex) {
+                // cover is an axis-aligned translation-only 2D layer in these tests
+                double qx = cx - S.cover[3][0], qy = cy - S.cover[3][1];
+                double m = 3;
+                if (qx > -m && qy > -m && qx < S.covW + m && qy < S.covH + m) {
+                    if (qx < m || qy < m || qx > S.covW - m || qy > S.covH - m) continue;  // edge: skip
+                    covered = true;
+                }
+            }
             for (int c = 0; c < 4; c++) {
-                float rest = S.expectRestore ? (float)k : 0.f;
+                float rest = (S.expectRestore && !covered) ? (float)k : 0.f;
                 if (S.view == 2) want[c] = c == 3 ? 1.f : rest;
                 else if (S.view == 3) want[c] = lc[c] * rest;
                 else want[c] = lc[c] * rest + IN_COL[c] * (1 - lc[3] * rest);
@@ -433,6 +463,21 @@ int main() {
         f.ex[3][0] = 320 - 80 * cos(r); f.ex[3][1] = 150; f.ex[3][2] = 300 + 80 * sin(r);
         f.ex3D = true;
         run(f);
+    }
+    {
+        Scenario h;
+        h.name = "covering layer stays in front";
+        ident(h.self);
+        xform2D(h.ex, 1.5, 1.5, 0, 80, 50, 320, 200);
+        h.hasCover = true;
+        xform2D(h.cover, 1, 1, 0, 0, 0, 230, 0);
+        run(h);
+        h.name = "covering layer below is ignored";
+        h.coverIndex = 5;
+        run(h);
+        h.name = "covering layer, half res, 32bpc";
+        h.coverIndex = 2; h.ds = 2; h.bpc = 32;
+        run(h);
     }
     {
         Scenario g;
