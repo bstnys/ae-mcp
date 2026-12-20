@@ -190,6 +190,19 @@ static A_Err GetLayerStreamValue(AEGP_LayerH lh, AEGP_LayerStream which, AEGP_LT
     return 0;
 }
 
+// auto-cover stubs: comp layers 1..6, adjustment is layer 1; layer 4 is a camera
+static std::vector<std::pair<int, AEGP_LayerIDVal>> g_setValues;
+static A_Err GetCompNumLayers(AEGP_CompH, A_long* n) { *n = 6; return 0; }
+static A_Err GetCompLayerByIndex(AEGP_CompH, A_long i, AEGP_LayerH* l) { *l = (AEGP_LayerH)(intptr_t)(0x1000 + i); return 0; }
+static A_Err GetLayerObjectType(AEGP_LayerH l, AEGP_ObjectType* t) { *t = ((intptr_t)l == 0x1000 + 3) ? AEGP_ObjectType_CAMERA : AEGP_ObjectType_AV; return 0; }
+static A_Err GetLayerID(AEGP_LayerH l, AEGP_LayerIDVal* id) { *id = (AEGP_LayerIDVal)((intptr_t)l - 0x1000 + 100); return 0; }
+static A_Err SetStreamValue(AEGP_PluginID, AEGP_StreamRefH s, AEGP_StreamValue2* v) {
+    g_setValues.push_back({(int)((intptr_t)s - 0x100), v->val.layer_id});
+    return 0;
+}
+static A_Err StartUndoGroup(const A_char*) { return 0; }
+static A_Err EndUndoGroup() { return 0; }
+
 static PF_WorldSuite2 g_world;
 static AEGP_PFInterfaceSuite1 g_pfi;
 static AEGP_LayerSuite8 g_ls;
@@ -398,6 +411,13 @@ int main() {
     g_ss.AEGP_GetNewStreamValue = GetNewStreamValue;
     g_ss.AEGP_DisposeStreamValue = DisposeStreamValue;
     g_ss.AEGP_GetLayerStreamValue = GetLayerStreamValue;
+    g_ls.AEGP_GetCompNumLayers = GetCompNumLayers;
+    g_ls.AEGP_GetCompLayerByIndex = GetCompLayerByIndex;
+    g_ls.AEGP_GetLayerObjectType = GetLayerObjectType;
+    g_ls.AEGP_GetLayerID = GetLayerID;
+    g_ss.AEGP_SetStreamValue = SetStreamValue;
+    g_us.AEGP_StartUndoGroup = StartUndoGroup;
+    g_us.AEGP_EndUndoGroup = EndUndoGroup;
     g_basic.AcquireSuite = AcquireSuite; g_basic.ReleaseSuite = ReleaseSuite; g_basic.IsEqual = IsEqual;
 
     for (int bpc : {8, 16, 32}) {
@@ -490,6 +510,37 @@ int main() {
         g.view = 3;
         g.bpc = 32;
         run(g);
+    }
+    {
+        // picking an Exclude Layer fills the covering slots with the layers below the adjustment layer
+        PF_InData in;
+        memset(&in, 0, sizeof in);
+        in.inter.checkout_param = checkout_param;
+        in.inter.checkin_param = checkin_param;
+        in.inter.add_param = add_param;
+        in.pica_basicP = &g_basic;
+        in.effect_ref = (PF_ProgPtr)0x1234;
+        in.time_scale = 30; in.time_step = 1;
+        PF_OutData out;
+        memset(&out, 0, sizeof out);
+        std::vector<PF_ParamDef> defs = g_params;  // from the last run
+        std::vector<PF_ParamDef*> ptrs;
+        for (auto& d : defs) ptrs.push_back(&d);
+        defs[10].u.bd.value = TRUE;  // Auto
+        S.selfIndex = 0;  // AEGP layer indices are 0-based: the adjustment layer is the top layer
+        S.hasCover = false;
+        g_setValues.clear();
+        PF_UserChangedParamExtra ex;
+        ex.param_index = 1;
+        PF_Err e = EffectMain(PF_Cmd_USER_CHANGED_PARAM, &in, &out, ptrs.data(), nullptr, &ex);
+        // layers 2,3,5,6 (0-based 1,2,4,5; 0-based 3 is a camera) -> ids 101,102,104,105, rest none
+        // slots already holding the wanted value are not rewritten (all start empty here)
+        bool ok = !e && g_setValues.size() == 4 && g_setValues[0] == std::make_pair(11, (AEGP_LayerIDVal)101) &&
+                  g_setValues[1] == std::make_pair(12, (AEGP_LayerIDVal)102) &&
+                  g_setValues[2] == std::make_pair(13, (AEGP_LayerIDVal)104) &&
+                  g_setValues[3] == std::make_pair(14, (AEGP_LayerIDVal)105) && g_streams == 0;
+        printf("%s auto covering fills slots (set %zu values)\n", ok ? "PASS" : "FAIL", g_setValues.size());
+        if (!ok) g_fail++;
     }
     printf(g_fail ? "\n%d FAILED\n" : "\nall passed\n", g_fail);
     return g_fail ? 1 : 0;
