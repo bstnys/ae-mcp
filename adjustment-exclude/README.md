@@ -15,15 +15,15 @@ visibility.
 | Amount | 100% = fully original, lower values blend back toward the adjusted look. |
 | Use Layer Opacity | Respect the excluded layer's Opacity (on by default). |
 | View | *Result*, *Exclusion Matte* (white where a layer is restored) or *Excluded Layers Only*. |
-| Covering Layers > Auto: All Layers Above | On by default. Every layer between an excluded layer and the adjustment layer stays in front of it and keeps the adjustment. Picking an Exclude Layer fills the 16 Covering Layer slots with expressions that follow the 16 layers right below the adjustment layer, so reordering layers needs no update. |
-| Covering Layer 1-16 | With Auto off, pick the covering layers by hand. A slot that already has your own expression is left alone. |
+| Covering Layers > Auto: All Layers Above | On by default. Every layer between an excluded layer and the adjustment layer stays in front of it and keeps the adjustment. Picking an Exclude Layer (or ticking Auto) fills the 16 Covering Layer slots with the 16 layers right below the adjustment layer. Only the ones that currently sit above an excluded layer are used, so reordering those keeps working; after adding layers, pick the Exclude Layer again to refresh. |
+| Covering Layer 1-16 | With Auto off, pick the covering layers by hand. |
 
 Skipped automatically: layers above the adjustment layer (they are already unaffected), hidden or
 solo-excluded layers, layers outside their in/out points, and other adjustment layers.
 
 Limits:
 - The excluded layer is drawn with Normal blending; its blend mode and track matte are ignored.
-- Auto covering follows the 16 layers right below the adjustment layer; a layer further down that sits
+- Auto covering uses the 16 layers right below the adjustment layer; a layer further down that sits
   in front of an excluded layer needs a manual slot (or move the adjustment layer closer).
   Semi-transparent overlaps are approximate, and a covering layer's track matte is ignored.
 - Effects applied in 1.1: pick an Exclude Layer again once to switch the auto slots on.
