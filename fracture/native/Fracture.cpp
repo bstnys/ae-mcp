@@ -49,7 +49,7 @@ enum {
     T_LIGHT, P_LIGHTING, P_LIGHT_DIR, P_LIGHT_ELEV, P_LIGHT_INT, P_AMBIENT, E_LIGHT,
     T_FADE, P_FADE_MODE, P_FADE_START, P_FADE_DUR,
     // v1.2 burn controls: shown inside Fade Out but given new IDs (85+) so older projects keep theirs
-    P_BURN_EDGE, P_BURN_CHAR, P_EMBER_COLOR, P_EMBER_GLOW, P_CHAR_COLOR, P_BURN_SCALE, P_BURN_NOISE,
+    P_BURN_EDGE, P_BURN_CHAR, P_EMBER_COLOR, P_EMBER_COLOR2, P_EMBER_GLOW, P_CHAR_COLOR, P_BURN_SCALE, P_BURN_NOISE,
     E_FADE,
     T_CAM, P_CAM_MODE, P_FOCAL, E_CAM,
     T_RENDER, P_OUTPUT, P_MB, P_SHUTTER, P_MB_SAMPLES, P_EXTEND, E_RENDER,
@@ -65,7 +65,9 @@ struct InsertedBlock {
 };
 static constexpr InsertedBlock kInserted[] = {
     {P_FREEZE_MODE, P_FREEZE_STEPS - P_FREEZE_MODE + 1, 92},  // v1.3
-    {P_BURN_EDGE, P_BURN_NOISE - P_BURN_EDGE + 1, 85},        // v1.2
+    {P_BURN_EDGE, P_EMBER_COLOR - P_BURN_EDGE + 1, 85},       // v1.2
+    {P_EMBER_COLOR2, 1, 94},                                  // v1.4
+    {P_EMBER_GLOW, P_BURN_NOISE - P_EMBER_GLOW + 1, 88},      // v1.2
 };
 static constexpr int PID(int idx) {
     int shift = 0;
@@ -82,6 +84,7 @@ static constexpr bool pidsUnique() {
     return true;
 }
 static_assert(PID(NUM_PARAMS - 1) == 84, "last pre-1.2 param must keep ID 84");
+static_assert(PID(P_EMBER_COLOR) == 87 && PID(P_EMBER_GLOW) == 88 && PID(P_BURN_NOISE) == 91, "1.2 IDs moved");
 static_assert(PID(P_FADE_DUR) == 67 && PID(E_FADE) == 68 && PID(E_SHATTER) == 8, "old IDs moved");
 static_assert(pidsUnique(), "duplicate param IDs");
 
@@ -235,6 +238,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     FSLIDER("Burn Ember Width", 0, 500, 0, 40, 4, 1, 0 /* px */, PID(P_BURN_EDGE));
     FSLIDER("Burn Char Width", 0, 1000, 0, 100, 12, 1, 0 /* px */, PID(P_BURN_CHAR));
     COLOR("Burn Ember Color", 255, 107, 15, PID(P_EMBER_COLOR));
+    COLOR("Burn Ember Color 2", 178, 20, 0, PID(P_EMBER_COLOR2));
     FSLIDER("Burn Ember Glow", 0, 1000, 0, 400, 150, 0, PF_ValueDisplayFlag_PERCENT, PID(P_EMBER_GLOW));
     COLOR("Burn Char Color", 15, 9, 5, PID(P_CHAR_COLOR));
     FSLIDER("Burn Noise Size", 1, 2000, 2, 200, 30, 1, 0 /* px */, PID(P_BURN_SCALE));
@@ -391,6 +395,7 @@ static void readSettings(PF_InData* in_data, ParamReader& R, Settings& s, double
     s.burnEdge = R.f(P_BURN_EDGE);
     s.burnChar = R.f(P_BURN_CHAR);
     R.color(P_EMBER_COLOR, s.emberColor);
+    R.color(P_EMBER_COLOR2, s.emberColor2);
     s.emberGlow = R.f(P_EMBER_GLOW) / 100.0;
     R.color(P_CHAR_COLOR, s.charColor);
     s.burnScale = R.f(P_BURN_SCALE);

@@ -334,7 +334,8 @@ struct Settings {
     // burn (fadeMode == FADE_BURN): pieces burn away from an edge with a glowing rim
     double burnEdge = 4;     // glowing ember band, layer px
     double burnChar = 12;    // charred band behind the ember, layer px
-    float emberColor[3] = {1.0f, 0.42f, 0.06f};
+    float emberColor[3] = {1.0f, 0.42f, 0.06f};   // at the burning edge
+    float emberColor2[3] = {0.7f, 0.08f, 0.0f};   // inner end of the ember band
     double emberGlow = 1.5;  // ember brightness (above 1 only shows in 32 bpc)
     float charColor[3] = {0.06f, 0.035f, 0.02f};
     double burnScale = 30;   // size of the noise in the burn front, layer px
@@ -1088,15 +1089,17 @@ inline float burnPixel(const Settings& s, const Face& f, V2 q, float col[4]) {
     double dpx = (fv - f.burnT) / f.burnG;  // layer px ahead of the burn front
     double c = clamp01(dpx * f.burnK + 0.5);
     if (c <= 0) return 0;
-    double e = s.burnEdge > 0 ? 1 - clamp01(dpx / s.burnEdge) : 0;
-    e *= e;
+    double t = s.burnEdge > 0 ? clamp01(dpx / s.burnEdge) : 1;
+    double e = s.burnEdge > 0 ? 1 - t * t : 0;  // ember strength across the band
+    double g = t * t * (3 - 2 * t);              // gradient position: edge color -> color 2
     double band = std::max(1e-3, s.burnEdge + s.burnChar);
     double ch = 1 - clamp01(dpx / band);
     ch = ch * ch * (3 - 2 * ch);
     float a = col[3];
     for (int k = 0; k < 3; k++) {
         double v = col[k] * (1 - ch) + s.charColor[k] * a * ch;
-        v += (s.emberColor[k] * s.emberGlow * a - v) * e;
+        double ember = s.emberColor[k] + (s.emberColor2[k] - s.emberColor[k]) * g;
+        v += (ember * s.emberGlow * a - v) * e;
         col[k] = (float)v;
     }
     return (float)c;

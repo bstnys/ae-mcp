@@ -27,7 +27,7 @@
 | Floor | Floor Collision, Position, Bounce, Friction | 바닥 충돌과 튕김 (바닥은 중력에 수직인 선) |
 | Shard Look | Thickness, Side Color, Back Face, Face Shading | 조각 두께와 옆면/뒷면 표현 |
 | Lighting | Built-in / Comp Lights | 내장 조명 또는 컴프의 라이트 레이어 사용 |
-| Fade Out | Fade / Shrink / Burn | 깨진 뒤 일정 시간이 지나면 사라지거나 작아짐. Burn은 조각이 한쪽 가장자리부터 불씨 테두리를 남기며 타서 사라짐 (Burn Ember Width/Char Width/Ember Color/Glow/Char Color/Noise Size/Raggedness로 조절, Glow 100% 초과 밝기는 32bpc에서만 보임) |
+| Fade Out | Fade / Shrink / Burn | 깨진 뒤 일정 시간이 지나면 사라지거나 작아짐. Burn은 조각이 한쪽 가장자리부터 불씨 테두리를 남기며 타서 사라짐 (Burn Ember Width/Char Width/Ember Color(타는 끝)/Ember Color 2(안쪽, 그라데이션)/Glow/Char Color/Noise Size/Raggedness로 조절, Glow 100% 초과 밝기는 32bpc에서만 보임) |
 | Camera | Built-in Perspective / Comp Camera / Orthographic | Comp Camera는 2D 레이어에 적용하세요 |
 | Render | Output, Motion Blur, Extend Bounds | 전체/조각만/남은 부분만, 모션 블러, 레이어 밖으로 그릴 여유 |
 | Roughen Edges | Edge Roughness, Scale, Detail | 깨진 선을 울퉁불퉁하게. 떨어진 조각과 남은 자리의 가장자리가 똑같이 맞물리고 금도 같은 선을 따라갑니다 (옆면 두께는 직선 유지). 레이어 테두리에 닿은 조각의 바깥 변도 울퉁불퉁해짐 |
