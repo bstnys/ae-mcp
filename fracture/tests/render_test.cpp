@@ -74,6 +74,7 @@ int main(int argc, char** argv) {
     s.emberGlow = D("glow", 150) / 100;
     s.burnScale = D("bscale", 30);
     s.burnNoise = D("bnoise", 40) / 100;
+    s.burnScreen = D("bscreen", 1) != 0;
     s.output = (int)D("output", 0);
     s.roughAmount = D("rough", 0);
     s.roughScale = D("rscale", 12);

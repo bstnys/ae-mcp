@@ -339,7 +339,8 @@ struct Settings {
     double emberGlow = 1.5;  // ember brightness (above 1 only shows in 32 bpc)
     float charColor[3] = {0.06f, 0.035f, 0.02f};
     double burnScale = 30;   // size of the noise in the burn front, layer px
-    double burnNoise = 0.4;  // 0 = smooth front from one edge point, 1 = pure noise
+    double burnNoise = 0.4;
+    bool burnScreen = true;  // burn pattern laid out flat on screen (follows the piece, ignores its tilt/spin)  // 0 = smooth front from one edge point, 1 = pure noise
     // render
     int output = OUT_ALL;
     // roughen edges of broken-off pieces (layer px; 0 = off)
@@ -1056,9 +1057,10 @@ struct Face {
     double roughPx = 0;          // screen px per layer px, for edge roughening (0 = off)
     const Poly* rest = nullptr;  // rest polygon (layer px) when roughening
     const Grid* src = nullptr;   // texture source when not the live layer (frozen pieces)
-    // burn: 0 = off, 1 = inv maps to rest (layer px) coords, 2 = inv maps to (t, depth) along rest edge bA->bB
+    // burn: 0 = off, 1 = inv maps to rest (layer px) coords, 2 = inv maps to (t, depth) along rest edge bA->bB,
+    // 3 = screen space: q = (pixel - burnScr) / burnK + burnO
     int burnKind = 0;
-    V2 bA, bB, burnO;
+    V2 bA, bB, burnO, burnScr;
     double burnD = 1, burnT = 0, burnG = 1, burnK = 1;
 };
 
@@ -1145,8 +1147,9 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
     double fA = signedArea(Fs) * refSign;
     // burn setup (per shard)
     bool burning = s.fadeMode == FADE_BURN && st.burn > 0;
-    V2 bO;
+    V2 bO, bScr;
     double bD = 1, bT = 0, bG = 1, bK = 1;
+    bool screenBurn = burning && s.burnScreen;
     if (burning) {
         uint64_t bs = (uint64_t)(uint32_t)s.seed * 0xC2B2AE35ull + 0xB1;
         uint64_t ka = (uint64_t)(int64_t)std::llround(sh.c.x * 8), kb = (uint64_t)(int64_t)std::llround(sh.c.y * 8);
@@ -1160,10 +1163,18 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
         double w0, w1;
         if (in.cam.project(st.pos, p0, &w0) && in.cam.project(st.pos + R * V3(sc, 0, 0), p1, &w1))
             bK = std::max(0.05, len(p1 - p0));
+        if (s.burnScreen) {
+            // screen px per layer px without the piece's tilt: a camera-facing step at the piece's depth
+            V2 q0, q1;
+            if (in.cam.project(st.pos, q0) && in.cam.project(st.pos + V3(sc, 0, 0), q1)) bK = std::max(0.05, len(q1 - q0));
+            V3 o3 = P0 + U * bO.x + V * bO.y;
+            if (!in.cam.project(o3, bScr)) screenBurn = false;
+        }
     }
     auto setBurn = [&](Face& f, int kind) {
         if (!burning) return;
-        f.burnKind = kind;
+        f.burnKind = screenBurn ? 3 : kind;
+        f.burnScr = bScr;
         f.burnO = bO;
         f.burnD = bD;
         f.burnT = bT;
@@ -1177,7 +1188,7 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
         Face f;
         if (burning && bKind) {
             M3 H = in.cam.planeHomography(o, ax, ay);
-            if (!H.invert(f.inv)) return;
+            if (!screenBurn && !H.invert(f.inv)) return;
             setBurn(f, bKind);
             f.bA = a;
             f.bB = b;
@@ -1372,7 +1383,11 @@ inline void rasterFace(const Settings& s, const Face& f, const FrameInput& in, c
                 col[2] = f.color[2];
                 col[3] = f.color[3];
             }
-            if (f.burnKind) {
+            if (f.burnKind == 3) {
+                float bc = burnPixel(s, f, (V2(px, py) - f.burnScr) * (1.0 / f.burnK) + f.burnO, col);
+                if (bc <= 0) continue;
+                cov *= bc;
+            } else if (f.burnKind) {
                 const M3& h = f.inv;
                 double U = h.m[0][0] * px + h.m[0][1] * py + h.m[0][2];
                 double V = h.m[1][0] * px + h.m[1][1] * py + h.m[1][2];
