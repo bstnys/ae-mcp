@@ -383,6 +383,24 @@ inline double polyInsideDist(const Poly& p, V2 q) {
     }
     return d;
 }
+// Same, but edges lying on the layer border don't count, so the cell reaches past the border.
+// Used for the holes a broken piece leaves: otherwise warped points that land outside the layer
+// would leave a half-covered sliver of layer along the border.
+inline double polyInsideDistOpen(const Poly& p, V2 q, double W, double H) {
+    const double eps = 1e-3;
+    double d = 1e9;
+    for (size_t i = 0, n = p.size(); i < n; i++) {
+        V2 a = p[i], b = p[(i + 1) % n], e = b - a;
+        double l = len(e);
+        if (l < 1e-9) continue;
+        bool border = (std::fabs(a.x) < eps && std::fabs(b.x) < eps) || (std::fabs(a.y) < eps && std::fabs(b.y) < eps) ||
+                      (std::fabs(a.x - W) < eps && std::fabs(b.x - W) < eps) ||
+                      (std::fabs(a.y - H) < eps && std::fabs(b.y - H) < eps);
+        if (border) continue;
+        d = std::min(d, cross(e, q - a) / l);
+    }
+    return d;
+}
 // Distance (layer px) from rest point (u,v) to the jagged boundary of `poly`, using a
 // first-order correction for how much the warp stretches or squeezes space there.
 // With clampBorder the layer border stays straight (used for the holes left in the layer, so
@@ -1314,7 +1332,7 @@ inline void rasterFace(const Settings& s, const Face& f, const FrameInput& in, c
         maxy = std::max(maxy, v.y);
     }
     Grid& dst = f.behind ? behind : front;
-    double grow = f.rest ? s.roughAmount * f.roughPx : 0.0;
+    double grow = f.rest ? s.roughAmount * 1.415 * f.roughPx : 0.0;
     int ix0 = std::max(0, (int)std::floor(minx - 1 - grow)), ix1 = std::min(dst.w - 1, (int)std::ceil(maxx + 1 + grow));
     int iy0 = std::max(y0, (int)std::floor(miny - 1 - grow)), iy1 = std::min(y1 - 1, (int)std::ceil(maxy + 1 + grow));
     if (ix0 > ix1 || iy0 > iy1) return;
@@ -1470,6 +1488,7 @@ public:
         const Grid& src = in.src;
         size_t sN = (size_t)src.w * src.h;
         std::vector<float> hole(sN, 0.0f), crack(sN, 0.0f);
+        const float holeGain = s.roughAmount > 0 ? 1.15f : 1.0f;
         std::vector<int> rel, crk;
         for (size_t i = 0; i < shards.size(); i++) {
             if (shards[i].maskCov <= 0.0005) continue;
@@ -1500,7 +1519,9 @@ public:
                         continue;
                     }
                     float m = in.mask ? in.mask[k] : 1.0f;
-                    float keep = 1.0f - m * std::min(1.0f, hole[k]);
+                    // jagged edges: anti-aliased coverage of neighbouring holes can add up to a bit
+                    // under 1 where several meet, so nudge it up to leave no faint specks
+                    float keep = 1.0f - m * std::min(1.0f, hole[k] * holeGain);
                     for (int c = 0; c < 4; c++) o[c] = p[c] * keep;
                     float ca = crack[k] * m;
                     if (ca > 0) {
@@ -1723,7 +1744,7 @@ private:
             minx = std::min(minx, p[i].x);
             maxx = std::max(maxx, p[i].x);
         }
-        double grow = s.roughAmount > 0 ? s.roughAmount * in.dsx : 0.0;
+        double grow = s.roughAmount > 0 ? s.roughAmount * 1.415 * in.dsx : 0.0;
         int y0 = std::max(ya, (int)std::floor(miny - 1 - grow)), y1 = std::min(yb - 1, (int)std::ceil(maxy + 1 + grow));
         int x0 = std::max(0, (int)std::floor(minx - 1 - grow)), x1 = std::min(src.w - 1, (int)std::ceil(maxx + 1 + grow));
         if (y0 > y1 || x0 > x1) return;
@@ -1748,7 +1769,8 @@ private:
                 double c = dmin + 0.5;
                 if (grow > 0 && dmin < grow + 0.5) {
                     c = warpedDist(s, in, (px + src.ox) / in.dsx, (py + src.oy) / in.dsy,
-                                   [&](V2 q) { return polyInsideDist(poly, q); }) * in.dsx + 0.5;
+                                   [&](V2 q) { return polyInsideDistOpen(poly, q, in.W, in.H); }, false) *
+                            in.dsx + 0.5;
                 }
                 if (c <= 0) continue;
                 hole[(size_t)y * src.w + x] += (float)std::min(1.0, c);
@@ -1758,7 +1780,7 @@ private:
     void rasterCrackRows(const Settings& s, const Shard& sh, const FrameInput& in, float* crack, int ya, int yb) {
         const Grid& src = in.src;
         double hw = std::max(0.3, s.crackWidth * 0.5 * in.dsx);
-        double grow = s.roughAmount > 0 ? s.roughAmount * in.dsx : 0.0;
+        double grow = s.roughAmount > 0 ? s.roughAmount * 1.415 * in.dsx : 0.0;
         float strength = (float)(sh.crack * s.crackOpacity);
         size_t n = sh.poly.size();
         for (size_t i = 0; i < n; i++) {
