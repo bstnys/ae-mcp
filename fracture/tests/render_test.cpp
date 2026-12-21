@@ -67,6 +67,13 @@ int main(int argc, char** argv) {
     s.thickness = D("thick", 6);
     s.faceShading = D("shading", 60) / 100;
     s.fadeMode = (int)D("fade", 0);
+    s.fadeStart = D("fstart", 1.5);
+    s.fadeDuration = D("fdur", 1.0);
+    s.burnEdge = D("bedge", 4);
+    s.burnChar = D("bchar", 12);
+    s.emberGlow = D("glow", 150) / 100;
+    s.burnScale = D("bscale", 30);
+    s.burnNoise = D("bnoise", 40) / 100;
     s.output = (int)D("output", 0);
     s.roughAmount = D("rough", 0);
     s.roughScale = D("rscale", 12);

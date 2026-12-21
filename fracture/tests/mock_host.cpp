@@ -241,6 +241,18 @@ int main(int argc, char** argv) {
     err = fn(PF_Cmd_PARAMS_SETUP, &in, &out, nullptr, nullptr, nullptr);
     printf("PARAMS_SETUP err=%d num_params=%d added=%zu\n", err, out.num_params, g_params.size());
     if ((size_t)out.num_params != g_params.size()) { printf("PARAM COUNT MISMATCH\n"); return 2; }
+    {
+        std::map<int, int> seen;
+        int maxId = 0;
+        for (size_t i = 1; i < g_params.size(); i++) {
+            int id = (int)g_params[i].uu.id;
+            maxId = std::max(maxId, id);
+            if (seen.count(id)) { printf("DUPLICATE PARAM ID %d at %zu and %d\n", id, i, seen[id]); return 2; }
+            seen[id] = (int)i;
+            if (getenv("MOCK_LIST")) printf("  param %zu id=%d %s\n", i, id, g_params[i].PF_DEF_NAME);
+        }
+        printf("PARAM IDS unique, max id=%d\n", maxId);
+    }
     err = fn(PF_Cmd_QUERY_DYNAMIC_FLAGS, &in, &out, nullptr, nullptr, nullptr);
     printf("QUERY_DYNAMIC_FLAGS err=%d flags=%08x flags2=%08x\n", err, out.out_flags, out.out_flags2);
 

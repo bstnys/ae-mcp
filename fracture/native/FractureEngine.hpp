@@ -275,7 +275,7 @@ enum Propagation { PROP_POINT = 0, PROP_SWEEP, PROP_RANDOM, PROP_LAYER };
 enum TimeMode { TIME_REAL = 0, TIME_DRIVEN };
 enum SideMode { SIDE_SHARD_COLOR = 0, SIDE_CUSTOM };
 enum BackMode { BACK_SOURCE = 0, BACK_SIDE_COLOR };
-enum FadeMode { FADE_NONE = 0, FADE_OPACITY, FADE_SHRINK, FADE_BOTH };
+enum FadeMode { FADE_NONE = 0, FADE_OPACITY, FADE_SHRINK, FADE_BOTH, FADE_BURN };
 enum OutputMode { OUT_ALL = 0, OUT_SHARDS, OUT_REMAINING };
 
 struct Settings {
@@ -331,6 +331,14 @@ struct Settings {
     int fadeMode = FADE_NONE;
     double fadeStart = 1.5;
     double fadeDuration = 1.0;
+    // burn (fadeMode == FADE_BURN): pieces burn away from an edge with a glowing rim
+    double burnEdge = 4;     // glowing ember band, layer px
+    double burnChar = 12;    // charred band behind the ember, layer px
+    float emberColor[3] = {1.0f, 0.42f, 0.06f};
+    double emberGlow = 1.5;  // ember brightness (above 1 only shows in 32 bpc)
+    float charColor[3] = {0.06f, 0.035f, 0.02f};
+    double burnScale = 30;   // size of the noise in the burn front, layer px
+    double burnNoise = 0.4;  // 0 = smooth front from one edge point, 1 = pure noise
     // render
     int output = OUT_ALL;
     // roughen edges of broken-off pieces (layer px; 0 = off)
@@ -875,6 +883,7 @@ struct ShardState {
     V3 pos;   // centroid position (layer px)
     M3 rot;   // orientation
     double scale = 1, alpha = 1;
+    double burn = 0;  // 0..1 burn progress (FADE_BURN)
 };
 
 struct ShardMotion {
@@ -983,6 +992,7 @@ inline ShardState simulate(const Settings& s, const Shard& sh, const ShardMotion
     if (s.fadeMode != FADE_NONE) life = smoothstep(s.fadeStart, s.fadeStart + std::max(1e-3, s.fadeDuration), tau);
     st.alpha = (s.fadeMode == FADE_OPACITY || s.fadeMode == FADE_BOTH) ? 1 - life : 1;
     st.scale = (s.fadeMode == FADE_SHRINK || s.fadeMode == FADE_BOTH) ? 1 - life : 1;
+    st.burn = s.fadeMode == FADE_BURN ? life : 0;
     return st;
 }
 
@@ -1035,7 +1045,52 @@ struct Face {
     bool behind = false;
     double roughPx = 0;          // screen px per layer px, for edge roughening (0 = off)
     const Poly* rest = nullptr;  // rest polygon (layer px) when roughening
+    // burn: 0 = off, 1 = inv maps to rest (layer px) coords, 2 = inv maps to (t, depth) along rest edge bA->bB
+    int burnKind = 0;
+    V2 bA, bB, burnO;
+    double burnD = 1, burnT = 0, burnG = 1, burnK = 1;
 };
+
+// Burn field in rest space: distance from a start point on the shard's edge mixed with
+// fractal noise, so the front eats in from one side with ragged fingers. Range ~[0,1].
+inline double burnField(const Settings& s, V2 q, V2 O, double D) {
+    double d = clamp01(len(q - O) / D);
+    if (s.burnNoise <= 0) return d;
+    uint64_t seed = (uint64_t)(uint32_t)s.seed * 0x9E3779B1ull + 0xB0;
+    double sc = 1.0 / std::max(1.0, s.burnScale), amp = 1, sum = 0, norm = 0;
+    for (int o = 0; o < 4; o++) {
+        sum += amp * valueNoise(seed + (uint64_t)o * 131ull, q.x * sc + o * 5.7, q.y * sc - o * 3.3);
+        norm += amp;
+        amp *= 0.5;
+        sc *= 2.0;
+    }
+    double n = clamp01((sum / norm - 0.5) * 2.2 + 0.5);
+    return lerp(d, n, clamp01(s.burnNoise));
+}
+// approximate field change per layer px (used to turn band widths into field units)
+inline double burnGrad(const Settings& s, double D) {
+    double nz = clamp01(s.burnNoise);
+    return (1 - nz) / D + nz * 1.5 / std::max(1.0, s.burnScale);
+}
+// colors a premultiplied pixel at rest point q; returns coverage multiplier (0 = burned away)
+inline float burnPixel(const Settings& s, const Face& f, V2 q, float col[4]) {
+    double fv = burnField(s, q, f.burnO, f.burnD);
+    double dpx = (fv - f.burnT) / f.burnG;  // layer px ahead of the burn front
+    double c = clamp01(dpx * f.burnK + 0.5);
+    if (c <= 0) return 0;
+    double e = s.burnEdge > 0 ? 1 - clamp01(dpx / s.burnEdge) : 0;
+    e *= e;
+    double band = std::max(1e-3, s.burnEdge + s.burnChar);
+    double ch = 1 - clamp01(dpx / band);
+    ch = ch * ch * (3 - 2 * ch);
+    float a = col[3];
+    for (int k = 0; k < 3; k++) {
+        double v = col[k] * (1 - ch) + s.charColor[k] * a * ch;
+        v += (s.emberColor[k] * s.emberGlow * a - v) * e;
+        col[k] = (float)v;
+    }
+    return (float)c;
+}
 
 struct ShardFaces {
     double depth = 0;
@@ -1045,7 +1100,7 @@ struct ShardFaces {
 inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard& sh, const ShardState& st,
                             double refSign, ShardFaces& out) {
     out.faces.clear();
-    if (st.alpha <= 0.001 || st.scale <= 0.001) return false;
+    if (st.alpha <= 0.001 || st.scale <= 0.001 || st.burn >= 0.999) return false;
     const M3& R = st.rot;
     double sc = st.scale;
     V3 c3(sh.c.x, sh.c.y, 0);
@@ -1075,10 +1130,45 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
     Shade amb = ambientOf(s, in);
     float alpha = (float)st.alpha;
     double fA = signedArea(Fs) * refSign;
-    auto addFlat = [&](Poly scr, Shade base, Shade light, bool behind) {
+    // burn setup (per shard)
+    bool burning = s.fadeMode == FADE_BURN && st.burn > 0;
+    V2 bO;
+    double bD = 1, bT = 0, bG = 1, bK = 1;
+    if (burning) {
+        uint64_t bs = (uint64_t)(uint32_t)s.seed * 0xC2B2AE35ull + 0xB1;
+        uint64_t ka = (uint64_t)(int64_t)std::llround(sh.c.x * 8), kb = (uint64_t)(int64_t)std::llround(sh.c.y * 8);
+        size_t k = std::min(n - 1, (size_t)(hashU(bs, ka, kb) * n));
+        bO = sh.poly[k] + (sh.poly[(k + 1) % n] - sh.poly[k]) * hashU(bs ^ 0x77, ka, kb);
+        for (auto& v : sh.poly) bD = std::max(bD, len(v - bO));
+        bG = burnGrad(s, bD);
+        double wE = s.burnEdge * bG, wC = s.burnChar * bG;
+        bT = -(wE + wC) + st.burn * (1 + wE + wC);
+        V2 p0, p1;
+        double w0, w1;
+        if (in.cam.project(st.pos, p0, &w0) && in.cam.project(st.pos + R * V3(sc, 0, 0), p1, &w1))
+            bK = std::max(0.05, len(p1 - p0));
+    }
+    auto setBurn = [&](Face& f, int kind) {
+        if (!burning) return;
+        f.burnKind = kind;
+        f.burnO = bO;
+        f.burnD = bD;
+        f.burnT = bT;
+        f.burnG = bG;
+        f.burnK = bK;
+    };
+    auto addFlat = [&](Poly scr, Shade base, Shade light, bool behind, int bKind = 0, V3 o = V3(), V3 ax = V3(),
+                       V3 ay = V3(), V2 a = V2(), V2 b = V2()) {
         if (std::fabs(signedArea(scr)) < 0.02) return;
         makePositive(scr);
         Face f;
+        if (burning && bKind) {
+            M3 H = in.cam.planeHomography(o, ax, ay);
+            if (!H.invert(f.inv)) return;
+            setBurn(f, bKind);
+            f.bA = a;
+            f.bB = b;
+        }
         f.scr = scr;
         f.textured = false;
         f.color[0] = (float)std::min(1.0, base.r * (amb.r + light.r));
@@ -1111,7 +1201,7 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
             V3 mid = (F[i] + F[j] + B[i] + B[j]) * 0.25;
             Shade L = lightAt(s, in, on, mid);
             bool behind = mid.z > 0.5;
-            addFlat(q, sideBase, L, behind);
+            addFlat(q, sideBase, L, behind, 2, F[i], F[j] - F[i], back, sh.poly[i], sh.poly[j]);
         }
     }
     // the side test above uses a winding where visible quads have positive area; if
@@ -1142,6 +1232,7 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
         }
         f.alpha = alpha;
         f.behind = st.pos.z > 0.5;
+        setBurn(f, 1);
         out.faces.push_back(f);
     } else {
         // back face visible
@@ -1164,9 +1255,10 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
             f.mul[2] = (float)(k * (amb.b + L.b));
             f.alpha = alpha;
             f.behind = (st.pos + back).z > 0.5;
+            setBurn(f, 1);
             out.faces.push_back(f);
         } else {
-            addFlat(bs, sideBase, L, (st.pos + back).z > 0.5);
+            addFlat(bs, sideBase, L, (st.pos + back).z > 0.5, 1, P0 + back, U, V);
         }
     }
     return !out.faces.empty();
@@ -1261,6 +1353,19 @@ inline void rasterFace(const Settings& s, const Face& f, const FrameInput& in, c
                 col[1] = f.color[1];
                 col[2] = f.color[2];
                 col[3] = f.color[3];
+            }
+            if (f.burnKind) {
+                const M3& h = f.inv;
+                double U = h.m[0][0] * px + h.m[0][1] * py + h.m[0][2];
+                double V = h.m[1][0] * px + h.m[1][1] * py + h.m[1][2];
+                double Wh = h.m[2][0] * px + h.m[2][1] * py + h.m[2][2];
+                if (std::fabs(Wh) < 1e-12) continue;
+                U /= Wh;
+                V /= Wh;
+                V2 q = f.burnKind == 1 ? V2(U, V) : f.bA + (f.bB - f.bA) * clamp01(U);
+                float bc = burnPixel(s, f, q, col);
+                if (bc <= 0) continue;
+                cov *= bc;
             }
             overPx(dst.px(x, y), col, cov);
         }

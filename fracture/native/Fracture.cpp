@@ -44,13 +44,24 @@ enum {
     T_FLOOR, P_FLOOR, P_FLOOR_POINT, P_BOUNCE, P_FRICTION, E_FLOOR,
     T_LOOK, P_THICKNESS, P_SIDE_MODE, P_SIDE_COLOR, P_BACK_MODE, P_FACE_SHADING, E_LOOK,
     T_LIGHT, P_LIGHTING, P_LIGHT_DIR, P_LIGHT_ELEV, P_LIGHT_INT, P_AMBIENT, E_LIGHT,
-    T_FADE, P_FADE_MODE, P_FADE_START, P_FADE_DUR, E_FADE,
+    T_FADE, P_FADE_MODE, P_FADE_START, P_FADE_DUR,
+    // v1.2 burn controls: shown inside Fade Out but given new IDs (85+) so older projects keep theirs
+    P_BURN_EDGE, P_BURN_CHAR, P_EMBER_COLOR, P_EMBER_GLOW, P_CHAR_COLOR, P_BURN_SCALE, P_BURN_NOISE,
+    E_FADE,
     T_CAM, P_CAM_MODE, P_FOCAL, E_CAM,
     T_RENDER, P_OUTPUT, P_MB, P_SHUTTER, P_MB_SAMPLES, P_EXTEND, E_RENDER,
     // v1.1: appended at the end so existing projects keep their parameter IDs
     T_ROUGH, P_ROUGH_AMOUNT, P_ROUGH_SCALE, P_ROUGH_DETAIL, E_ROUGH,
     NUM_PARAMS
 };
+
+// Parameter index -> disk ID. IDs never change between versions: params before the burn block
+// keep ID == index, the burn block takes 85.., everything after it keeps its pre-1.2 ID.
+static const int kBurnFirst = P_BURN_EDGE, kBurnCount = P_BURN_NOISE - P_BURN_EDGE + 1, kBurnIdBase = 85;
+static constexpr int PID(int idx) {
+    return idx < kBurnFirst ? idx : (idx < kBurnFirst + kBurnCount ? kBurnIdBase + (idx - kBurnFirst) : idx - kBurnCount);
+}
+static_assert(PID(NUM_PARAMS - 1) == kBurnIdBase - 1, "last pre-1.2 param must keep ID 84");
 
 enum { MASKSRC_OFF = 1, MASKSRC_ALL, MASKSRC_SELECTED };
 enum { CAM_BUILTIN = 1, CAM_COMP, CAM_ORTHO };
@@ -111,113 +122,120 @@ static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output) {
     PF_ParamDef def;
 
-    TOPIC("Shatter", T_SHATTER, false);
-    FSLIDER("Destruction", 0, 100, 0, 100, 0, 1, PF_ValueDisplayFlag_PERCENT, P_DESTRUCTION);
-    POPUP("Pattern", 4, 1, "Voronoi|Glass|Triangles|Bricks", P_PATTERN);
-    FSLIDER("Shard Size", 3, 4000, 5, 400, 60, 1, 0 /* px */, P_SIZE);
-    PERCENT("Size Variation", 50, P_SIZE_VAR);
-    PERCENT("Smaller Near Impact", 50, P_DETAIL);
+    TOPIC("Shatter", PID(T_SHATTER), false);
+    FSLIDER("Destruction", 0, 100, 0, 100, 0, 1, PF_ValueDisplayFlag_PERCENT, PID(P_DESTRUCTION));
+    POPUP("Pattern", 4, 1, "Voronoi|Glass|Triangles|Bricks", PID(P_PATTERN));
+    FSLIDER("Shard Size", 3, 4000, 5, 400, 60, 1, 0 /* px */, PID(P_SIZE));
+    PERCENT("Size Variation", 50, PID(P_SIZE_VAR));
+    PERCENT("Smaller Near Impact", 50, PID(P_DETAIL));
     AEFX_CLR_STRUCT(def);
-    PF_ADD_SLIDER("Seed", 0, 1000000, 0, 1000, 0, P_SEED);
-    END_TOPIC(E_SHATTER);
+    PF_ADD_SLIDER("Seed", 0, 1000000, 0, 1000, 0, PID(P_SEED));
+    END_TOPIC(PID(E_SHATTER));
 
-    TOPIC("Impact & Order", T_ORDER, false);
-    POPUP("Break Order", 4, 1, "From Impact Point|Directional Sweep|Random|Timing Layer", P_PROPAGATION);
-    POINT("Impact Point", 50, 50, P_IMPACT);
-    ANGLE("Sweep Direction", 90, P_SWEEP);
-    PERCENT("Order Randomness", 25, P_RANDOMNESS);
+    TOPIC("Impact & Order", PID(T_ORDER), false);
+    POPUP("Break Order", 4, 1, "From Impact Point|Directional Sweep|Random|Timing Layer", PID(P_PROPAGATION));
+    POINT("Impact Point", 50, 50, PID(P_IMPACT));
+    ANGLE("Sweep Direction", 90, PID(P_SWEEP));
+    PERCENT("Order Randomness", 25, PID(P_RANDOMNESS));
     AEFX_CLR_STRUCT(def);
-    PF_ADD_LAYER("Timing Layer", PF_LayerDefault_NONE, P_TIMING_LAYER);
-    CHECK("Invert Timing", FALSE, P_INVERT_TIMING);
-    END_TOPIC(E_ORDER);
+    PF_ADD_LAYER("Timing Layer", PF_LayerDefault_NONE, PID(P_TIMING_LAYER));
+    CHECK("Invert Timing", FALSE, PID(P_INVERT_TIMING));
+    END_TOPIC(PID(E_ORDER));
 
-    TOPIC("Mask", T_MASK, true);
-    POPUP("Break Area", 3, 1, "Whole Layer|All Masks|Selected Mask", P_MASK_SOURCE);
+    TOPIC("Mask", PID(T_MASK), true);
+    POPUP("Break Area", 3, 1, "Whole Layer|All Masks|Selected Mask", PID(P_MASK_SOURCE));
     AEFX_CLR_STRUCT(def);
     def.param_type = PF_Param_PATH;
     PF_STRNNCPY(def.PF_DEF_NAME, "Mask", sizeof(def.PF_DEF_NAME));
     def.u.path_d.dephault = 0;
-    def.uu.id = P_MASK;
+    def.uu.id = PID(P_MASK);
     {
         PF_Err e = PF_ADD_PARAM(in_data, -1, &def);
         if (e) return e;
     }
-    CHECK("Invert Area", FALSE, P_INVERT_MASK);
-    FSLIDER("Area Feather", 0, 1000, 0, 200, 0, 1, 0 /* px */, P_MASK_FEATHER);
-    END_TOPIC(E_MASK);
+    CHECK("Invert Area", FALSE, PID(P_INVERT_MASK));
+    FSLIDER("Area Feather", 0, 1000, 0, 200, 0, 1, 0 /* px */, PID(P_MASK_FEATHER));
+    END_TOPIC(PID(E_MASK));
 
-    TOPIC("Cracks", T_CRACK, true);
-    CHECK("Show Cracks", TRUE, P_CRACKS);
-    PERCENT("Crack Lead", 10, P_CRACK_LEAD);
-    FSLIDER("Crack Width", 0, 50, 0, 10, 1.5, 1, 0 /* px */, P_CRACK_WIDTH);
-    COLOR("Crack Color", 15, 15, 15, P_CRACK_COLOR);
-    PERCENT("Crack Opacity", 80, P_CRACK_OPACITY);
-    END_TOPIC(E_CRACK);
+    TOPIC("Cracks", PID(T_CRACK), true);
+    CHECK("Show Cracks", TRUE, PID(P_CRACKS));
+    PERCENT("Crack Lead", 10, PID(P_CRACK_LEAD));
+    FSLIDER("Crack Width", 0, 50, 0, 10, 1.5, 1, 0 /* px */, PID(P_CRACK_WIDTH));
+    COLOR("Crack Color", 15, 15, 15, PID(P_CRACK_COLOR));
+    PERCENT("Crack Opacity", 80, PID(P_CRACK_OPACITY));
+    END_TOPIC(PID(E_CRACK));
 
-    TOPIC("Physics", T_PHYS, false);
-    POPUP("Motion Time", 2, 1, "Real Time After Break|Driven by Destruction", P_TIME_MODE);
-    FSLIDER("Drive Duration (s)", 0.1, 60, 0.5, 10, 3, 2, 0, P_DRIVE_DUR);
-    FSLIDER("Speed", 0, 10, 0, 3, 1, 2, 0, P_TIME_SCALE);
-    ANGLE("Gravity Direction", 180, P_GRAV_DIR);
-    FSLIDER("Gravity Strength", 0, 20000, 0, 4000, 1200, 0, 0, P_GRAVITY);
-    FSLIDER("Gravity Depth", -20000, 20000, -3000, 3000, 0, 0, 0, P_GRAV_DEPTH);
-    FSLIDER("Explosion Force", 0, 20000, 0, 2000, 350, 0, 0, P_FORCE);
-    PERCENT("Force Randomness", 35, P_FORCE_RAND);
-    FSLIDER("Depth Force", -20000, 20000, -2000, 2000, 250, 0, 0, P_DEPTH_FORCE);
-    FSLIDER("Rotation Speed", 0, 10000, 0, 1500, 300, 0, 0, P_SPIN);
-    PERCENT("Rotation Randomness", 60, P_SPIN_RAND);
-    FSLIDER("Air Resistance", 0, 50, 0, 5, 0.4, 2, 0, P_DRAG);
-    END_TOPIC(E_PHYS);
+    TOPIC("Physics", PID(T_PHYS), false);
+    POPUP("Motion Time", 2, 1, "Real Time After Break|Driven by Destruction", PID(P_TIME_MODE));
+    FSLIDER("Drive Duration (s)", 0.1, 60, 0.5, 10, 3, 2, 0, PID(P_DRIVE_DUR));
+    FSLIDER("Speed", 0, 10, 0, 3, 1, 2, 0, PID(P_TIME_SCALE));
+    ANGLE("Gravity Direction", 180, PID(P_GRAV_DIR));
+    FSLIDER("Gravity Strength", 0, 20000, 0, 4000, 1200, 0, 0, PID(P_GRAVITY));
+    FSLIDER("Gravity Depth", -20000, 20000, -3000, 3000, 0, 0, 0, PID(P_GRAV_DEPTH));
+    FSLIDER("Explosion Force", 0, 20000, 0, 2000, 350, 0, 0, PID(P_FORCE));
+    PERCENT("Force Randomness", 35, PID(P_FORCE_RAND));
+    FSLIDER("Depth Force", -20000, 20000, -2000, 2000, 250, 0, 0, PID(P_DEPTH_FORCE));
+    FSLIDER("Rotation Speed", 0, 10000, 0, 1500, 300, 0, 0, PID(P_SPIN));
+    PERCENT("Rotation Randomness", 60, PID(P_SPIN_RAND));
+    FSLIDER("Air Resistance", 0, 50, 0, 5, 0.4, 2, 0, PID(P_DRAG));
+    END_TOPIC(PID(E_PHYS));
 
-    TOPIC("Floor", T_FLOOR, true);
-    CHECK("Floor Collision", FALSE, P_FLOOR);
-    POINT("Floor Position", 50, 100, P_FLOOR_POINT);
-    PERCENT("Bounce", 35, P_BOUNCE);
-    PERCENT("Friction", 30, P_FRICTION);
-    END_TOPIC(E_FLOOR);
+    TOPIC("Floor", PID(T_FLOOR), true);
+    CHECK("Floor Collision", FALSE, PID(P_FLOOR));
+    POINT("Floor Position", 50, 100, PID(P_FLOOR_POINT));
+    PERCENT("Bounce", 35, PID(P_BOUNCE));
+    PERCENT("Friction", 30, PID(P_FRICTION));
+    END_TOPIC(PID(E_FLOOR));
 
-    TOPIC("Shard Look", T_LOOK, true);
-    FSLIDER("Thickness", 0, 1000, 0, 60, 6, 1, 0 /* px */, P_THICKNESS);
-    POPUP("Side Color", 2, 1, "From Shard|Custom", P_SIDE_MODE);
-    COLOR("Custom Side Color", 140, 140, 140, P_SIDE_COLOR);
-    POPUP("Back Face", 2, 1, "Image (Darkened)|Side Color", P_BACK_MODE);
-    PERCENT("Face Shading", 60, P_FACE_SHADING);
-    END_TOPIC(E_LOOK);
+    TOPIC("Shard Look", PID(T_LOOK), true);
+    FSLIDER("Thickness", 0, 1000, 0, 60, 6, 1, 0 /* px */, PID(P_THICKNESS));
+    POPUP("Side Color", 2, 1, "From Shard|Custom", PID(P_SIDE_MODE));
+    COLOR("Custom Side Color", 140, 140, 140, PID(P_SIDE_COLOR));
+    POPUP("Back Face", 2, 1, "Image (Darkened)|Side Color", PID(P_BACK_MODE));
+    PERCENT("Face Shading", 60, PID(P_FACE_SHADING));
+    END_TOPIC(PID(E_LOOK));
 
-    TOPIC("Lighting", T_LIGHT, true);
-    POPUP("Light Source", 2, 1, "Built-in|Comp Lights", P_LIGHTING);
-    ANGLE("Light Direction", 315, P_LIGHT_DIR);
-    FSLIDER("Light Elevation", 0, 90, 0, 90, 45, 1, 0, P_LIGHT_ELEV);
-    FSLIDER("Light Intensity", 0, 500, 0, 300, 100, 0, PF_ValueDisplayFlag_PERCENT, P_LIGHT_INT);
-    FSLIDER("Ambient", 0, 300, 0, 200, 35, 0, PF_ValueDisplayFlag_PERCENT, P_AMBIENT);
-    END_TOPIC(E_LIGHT);
+    TOPIC("Lighting", PID(T_LIGHT), true);
+    POPUP("Light Source", 2, 1, "Built-in|Comp Lights", PID(P_LIGHTING));
+    ANGLE("Light Direction", 315, PID(P_LIGHT_DIR));
+    FSLIDER("Light Elevation", 0, 90, 0, 90, 45, 1, 0, PID(P_LIGHT_ELEV));
+    FSLIDER("Light Intensity", 0, 500, 0, 300, 100, 0, PF_ValueDisplayFlag_PERCENT, PID(P_LIGHT_INT));
+    FSLIDER("Ambient", 0, 300, 0, 200, 35, 0, PF_ValueDisplayFlag_PERCENT, PID(P_AMBIENT));
+    END_TOPIC(PID(E_LIGHT));
 
-    TOPIC("Fade Out", T_FADE, true);
-    POPUP("Fade Mode", 4, 1, "None|Fade|Shrink|Fade + Shrink", P_FADE_MODE);
-    FSLIDER("Fade Start (s)", 0, 600, 0, 10, 1.5, 2, 0, P_FADE_START);
-    FSLIDER("Fade Duration (s)", 0.01, 600, 0.01, 10, 1, 2, 0, P_FADE_DUR);
-    END_TOPIC(E_FADE);
+    TOPIC("Fade Out", PID(T_FADE), true);
+    POPUP("Fade Mode", 5, 1, "None|Fade|Shrink|Fade + Shrink|Burn", PID(P_FADE_MODE));
+    FSLIDER("Fade Start (s)", 0, 600, 0, 10, 1.5, 2, 0, PID(P_FADE_START));
+    FSLIDER("Fade Duration (s)", 0.01, 600, 0.01, 10, 1, 2, 0, PID(P_FADE_DUR));
+    FSLIDER("Burn Ember Width", 0, 500, 0, 40, 4, 1, 0 /* px */, PID(P_BURN_EDGE));
+    FSLIDER("Burn Char Width", 0, 1000, 0, 100, 12, 1, 0 /* px */, PID(P_BURN_CHAR));
+    COLOR("Burn Ember Color", 255, 107, 15, PID(P_EMBER_COLOR));
+    FSLIDER("Burn Ember Glow", 0, 1000, 0, 400, 150, 0, PF_ValueDisplayFlag_PERCENT, PID(P_EMBER_GLOW));
+    COLOR("Burn Char Color", 15, 9, 5, PID(P_CHAR_COLOR));
+    FSLIDER("Burn Noise Size", 1, 2000, 2, 200, 30, 1, 0 /* px */, PID(P_BURN_SCALE));
+    PERCENT("Burn Raggedness", 40, PID(P_BURN_NOISE));
+    END_TOPIC(PID(E_FADE));
 
-    TOPIC("Camera", T_CAM, true);
-    POPUP("Camera", 3, 1, "Built-in Perspective|Comp Camera|Orthographic", P_CAM_MODE);
-    FSLIDER("Focal Length", 50, 50000, 300, 5000, 1800, 0, 0 /* px */, P_FOCAL);
-    END_TOPIC(E_CAM);
+    TOPIC("Camera", PID(T_CAM), true);
+    POPUP("Camera", 3, 1, "Built-in Perspective|Comp Camera|Orthographic", PID(P_CAM_MODE));
+    FSLIDER("Focal Length", 50, 50000, 300, 5000, 1800, 0, 0 /* px */, PID(P_FOCAL));
+    END_TOPIC(PID(E_CAM));
 
-    TOPIC("Render", T_RENDER, true);
-    POPUP("Output", 3, 1, "Full|Shards Only|Remaining Only", P_OUTPUT);
-    POPUP("Motion Blur", 3, 2, "Off|Use Comp Setting|On", P_MB);
-    FSLIDER("Shutter Angle", 0, 720, 0, 360, 180, 0, 0, P_SHUTTER);
+    TOPIC("Render", PID(T_RENDER), true);
+    POPUP("Output", 3, 1, "Full|Shards Only|Remaining Only", PID(P_OUTPUT));
+    POPUP("Motion Blur", 3, 2, "Off|Use Comp Setting|On", PID(P_MB));
+    FSLIDER("Shutter Angle", 0, 720, 0, 360, 180, 0, 0, PID(P_SHUTTER));
     AEFX_CLR_STRUCT(def);
-    PF_ADD_SLIDER("Blur Samples", 2, 64, 2, 32, 8, P_MB_SAMPLES);
-    FSLIDER("Extend Bounds", 0, 10000, 0, 2000, 600, 0, 0 /* px */, P_EXTEND);
-    END_TOPIC(E_RENDER);
+    PF_ADD_SLIDER("Blur Samples", 2, 64, 2, 32, 8, PID(P_MB_SAMPLES));
+    FSLIDER("Extend Bounds", 0, 10000, 0, 2000, 600, 0, 0 /* px */, PID(P_EXTEND));
+    END_TOPIC(PID(E_RENDER));
 
-    TOPIC("Roughen Edges", T_ROUGH, false);
-    FSLIDER("Edge Roughness", 0, 500, 0, 40, 0, 1, 0 /* px */, P_ROUGH_AMOUNT);
-    FSLIDER("Roughness Scale", 1, 2000, 2, 100, 12, 1, 0 /* px */, P_ROUGH_SCALE);
+    TOPIC("Roughen Edges", PID(T_ROUGH), false);
+    FSLIDER("Edge Roughness", 0, 500, 0, 40, 0, 1, 0 /* px */, PID(P_ROUGH_AMOUNT));
+    FSLIDER("Roughness Scale", 1, 2000, 2, 100, 12, 1, 0 /* px */, PID(P_ROUGH_SCALE));
     AEFX_CLR_STRUCT(def);
-    PF_ADD_SLIDER("Roughness Detail", 1, 8, 1, 6, 3, P_ROUGH_DETAIL);
-    END_TOPIC(E_ROUGH);
+    PF_ADD_SLIDER("Roughness Detail", 1, 8, 1, 6, 3, PID(P_ROUGH_DETAIL));
+    END_TOPIC(PID(E_ROUGH));
 
     out_data->num_params = NUM_PARAMS;
     return PF_Err_NONE;
@@ -345,6 +363,13 @@ static void readSettings(PF_InData* in_data, ParamReader& R, Settings& s, double
     s.fadeMode = R.popup(P_FADE_MODE) - 1;
     s.fadeStart = R.f(P_FADE_START);
     s.fadeDuration = R.f(P_FADE_DUR);
+    s.burnEdge = R.f(P_BURN_EDGE);
+    s.burnChar = R.f(P_BURN_CHAR);
+    R.color(P_EMBER_COLOR, s.emberColor);
+    s.emberGlow = R.f(P_EMBER_GLOW) / 100.0;
+    R.color(P_CHAR_COLOR, s.charColor);
+    s.burnScale = R.f(P_BURN_SCALE);
+    s.burnNoise = R.f(P_BURN_NOISE) / 100.0;
     camMode = R.popup(P_CAM_MODE);
     focal = R.f(P_FOCAL);
     s.output = R.popup(P_OUTPUT) - 1;
