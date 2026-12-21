@@ -114,7 +114,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     TOPIC("Shatter", T_SHATTER, false);
     FSLIDER("Destruction", 0, 100, 0, 100, 0, 1, PF_ValueDisplayFlag_PERCENT, P_DESTRUCTION);
     POPUP("Pattern", 4, 1, "Voronoi|Glass|Triangles|Bricks", P_PATTERN);
-    FSLIDER("Shard Size", 3, 4000, 5, 400, 60, 1, PF_ValueDisplayFlag_PIXEL, P_SIZE);
+    FSLIDER("Shard Size", 3, 4000, 5, 400, 60, 1, 0 /* px */, P_SIZE);
     PERCENT("Size Variation", 50, P_SIZE_VAR);
     PERCENT("Smaller Near Impact", 50, P_DETAIL);
     AEFX_CLR_STRUCT(def);
@@ -143,13 +143,13 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
         if (e) return e;
     }
     CHECK("Invert Area", FALSE, P_INVERT_MASK);
-    FSLIDER("Area Feather", 0, 1000, 0, 200, 0, 1, PF_ValueDisplayFlag_PIXEL, P_MASK_FEATHER);
+    FSLIDER("Area Feather", 0, 1000, 0, 200, 0, 1, 0 /* px */, P_MASK_FEATHER);
     END_TOPIC(E_MASK);
 
     TOPIC("Cracks", T_CRACK, true);
     CHECK("Show Cracks", TRUE, P_CRACKS);
     PERCENT("Crack Lead", 10, P_CRACK_LEAD);
-    FSLIDER("Crack Width", 0, 50, 0, 10, 1.5, 1, PF_ValueDisplayFlag_PIXEL, P_CRACK_WIDTH);
+    FSLIDER("Crack Width", 0, 50, 0, 10, 1.5, 1, 0 /* px */, P_CRACK_WIDTH);
     COLOR("Crack Color", 15, 15, 15, P_CRACK_COLOR);
     PERCENT("Crack Opacity", 80, P_CRACK_OPACITY);
     END_TOPIC(E_CRACK);
@@ -177,7 +177,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     END_TOPIC(E_FLOOR);
 
     TOPIC("Shard Look", T_LOOK, true);
-    FSLIDER("Thickness", 0, 1000, 0, 60, 6, 1, PF_ValueDisplayFlag_PIXEL, P_THICKNESS);
+    FSLIDER("Thickness", 0, 1000, 0, 60, 6, 1, 0 /* px */, P_THICKNESS);
     POPUP("Side Color", 2, 1, "From Shard|Custom", P_SIDE_MODE);
     COLOR("Custom Side Color", 140, 140, 140, P_SIDE_COLOR);
     POPUP("Back Face", 2, 1, "Image (Darkened)|Side Color", P_BACK_MODE);
@@ -200,7 +200,7 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
 
     TOPIC("Camera", T_CAM, true);
     POPUP("Camera", 3, 1, "Built-in Perspective|Comp Camera|Orthographic", P_CAM_MODE);
-    FSLIDER("Focal Length", 50, 50000, 300, 5000, 1800, 0, PF_ValueDisplayFlag_PIXEL, P_FOCAL);
+    FSLIDER("Focal Length", 50, 50000, 300, 5000, 1800, 0, 0 /* px */, P_FOCAL);
     END_TOPIC(E_CAM);
 
     TOPIC("Render", T_RENDER, true);
@@ -209,12 +209,12 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     FSLIDER("Shutter Angle", 0, 720, 0, 360, 180, 0, 0, P_SHUTTER);
     AEFX_CLR_STRUCT(def);
     PF_ADD_SLIDER("Blur Samples", 2, 64, 2, 32, 8, P_MB_SAMPLES);
-    FSLIDER("Extend Bounds", 0, 10000, 0, 2000, 600, 0, PF_ValueDisplayFlag_PIXEL, P_EXTEND);
+    FSLIDER("Extend Bounds", 0, 10000, 0, 2000, 600, 0, 0 /* px */, P_EXTEND);
     END_TOPIC(E_RENDER);
 
     TOPIC("Roughen Edges", T_ROUGH, false);
-    FSLIDER("Edge Roughness", 0, 500, 0, 40, 0, 1, PF_ValueDisplayFlag_PIXEL, P_ROUGH_AMOUNT);
-    FSLIDER("Roughness Scale", 1, 2000, 2, 100, 12, 1, PF_ValueDisplayFlag_PIXEL, P_ROUGH_SCALE);
+    FSLIDER("Edge Roughness", 0, 500, 0, 40, 0, 1, 0 /* px */, P_ROUGH_AMOUNT);
+    FSLIDER("Roughness Scale", 1, 2000, 2, 100, 12, 1, 0 /* px */, P_ROUGH_SCALE);
     AEFX_CLR_STRUCT(def);
     PF_ADD_SLIDER("Roughness Detail", 1, 8, 1, 6, 3, P_ROUGH_DETAIL);
     END_TOPIC(E_ROUGH);
