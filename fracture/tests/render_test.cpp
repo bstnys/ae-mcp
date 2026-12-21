@@ -68,6 +68,9 @@ int main(int argc, char** argv) {
     s.faceShading = D("shading", 60) / 100;
     s.fadeMode = (int)D("fade", 0);
     s.output = (int)D("output", 0);
+    s.roughAmount = D("rough", 0);
+    s.roughScale = D("rscale", 12);
+    s.roughDetail = (int)D("rdetail", 3);
     int extend = (int)D("extend", 200);
     double focal = D("focal", 1800);
     int cammode = (int)D("cam", 0);

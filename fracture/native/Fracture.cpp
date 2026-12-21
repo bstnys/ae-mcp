@@ -47,6 +47,8 @@ enum {
     T_FADE, P_FADE_MODE, P_FADE_START, P_FADE_DUR, E_FADE,
     T_CAM, P_CAM_MODE, P_FOCAL, E_CAM,
     T_RENDER, P_OUTPUT, P_MB, P_SHUTTER, P_MB_SAMPLES, P_EXTEND, E_RENDER,
+    // v1.1: appended at the end so existing projects keep their parameter IDs
+    T_ROUGH, P_ROUGH_AMOUNT, P_ROUGH_SCALE, P_ROUGH_DETAIL, E_ROUGH,
     NUM_PARAMS
 };
 
@@ -210,6 +212,13 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     FSLIDER("Extend Bounds", 0, 10000, 0, 2000, 600, 0, PF_ValueDisplayFlag_PIXEL, P_EXTEND);
     END_TOPIC(E_RENDER);
 
+    TOPIC("Roughen Edges", T_ROUGH, false);
+    FSLIDER("Edge Roughness", 0, 500, 0, 40, 0, 1, PF_ValueDisplayFlag_PIXEL, P_ROUGH_AMOUNT);
+    FSLIDER("Roughness Scale", 1, 2000, 2, 100, 12, 1, PF_ValueDisplayFlag_PIXEL, P_ROUGH_SCALE);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_SLIDER("Roughness Detail", 1, 8, 1, 6, 3, P_ROUGH_DETAIL);
+    END_TOPIC(E_ROUGH);
+
     out_data->num_params = NUM_PARAMS;
     return PF_Err_NONE;
 }
@@ -343,6 +352,9 @@ static void readSettings(PF_InData* in_data, ParamReader& R, Settings& s, double
     shutter = R.f(P_SHUTTER);
     mbSamples = R.slider(P_MB_SAMPLES);
     extend = R.f(P_EXTEND);
+    s.roughAmount = R.f(P_ROUGH_AMOUNT);
+    s.roughScale = R.f(P_ROUGH_SCALE);
+    s.roughDetail = R.slider(P_ROUGH_DETAIL);
 }
 
 // ------------------------------------------------------------------ dynamic flags

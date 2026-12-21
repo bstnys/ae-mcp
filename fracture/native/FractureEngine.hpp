@@ -333,7 +333,64 @@ struct Settings {
     double fadeDuration = 1.0;
     // render
     int output = OUT_ALL;
+    // roughen edges of broken-off pieces (layer px; 0 = off)
+    double roughAmount = 0;
+    double roughScale = 12;
+    int roughDetail = 3;
 };
+
+// Jagged crack lines: every rest-space point is pushed by a smooth fractal vector
+// field before deciding which shard owns it. All shards use the same field, so they
+// still tile the layer exactly (no gaps, no leftover slivers) and a broken-off piece
+// matches the hole it leaves.
+inline double roughFbm(const Settings& s, uint64_t seed, double u, double v) {
+    double sc = 1.0 / std::max(0.5, s.roughScale), amp = 1, sum = 0, norm = 0;
+    int oct = std::min(8, std::max(1, s.roughDetail));
+    for (int o = 0; o < oct; o++) {
+        sum += amp * valueNoise(seed + (uint64_t)o * 7919ull, u * sc + o * 17.3, v * sc - o * 9.1);
+        norm += amp;
+        amp *= 0.5;
+        sc *= 2.0;
+    }
+    return sum / norm * 2.0 - 1.0;  // roughly [-1,1]
+}
+inline V2 roughWarp(const Settings& s, double u, double v) {
+    if (s.roughAmount <= 0) return V2(u, v);
+    uint64_t seed = (uint64_t)(uint32_t)s.seed * 2246822519ull + 0xE0;
+    double k = s.roughAmount * 1.6;
+    double dx = std::max(-1.0, std::min(1.0, roughFbm(s, seed, u, v) * 1.6));
+    double dy = std::max(-1.0, std::min(1.0, roughFbm(s, seed ^ 0xABCDEFull, u, v) * 1.6));
+    return V2(u + dx * k / 1.6, v + dy * k / 1.6);
+}
+// signed distance (inside positive) from q to a convex positive-orientation polygon
+inline double polyInsideDist(const Poly& p, V2 q) {
+    double d = 1e9;
+    for (size_t i = 0, n = p.size(); i < n; i++) {
+        V2 a = p[i], e = p[(i + 1) % n] - a;
+        double l = len(e);
+        if (l < 1e-9) continue;
+        d = std::min(d, cross(e, q - a) / l);
+    }
+    return d;
+}
+// Distance (layer px) from rest point (u,v) to the jagged boundary of `poly`, using a
+// first-order correction for how much the warp stretches or squeezes space there.
+// The layer border itself is never roughened.
+template <class In, class DistFn>
+inline double warpedDist(const Settings& s, const In& in, double u, double v, DistFn dist) {
+    auto D = [&](double a, double b) {
+        V2 q = roughWarp(s, a, b);
+        q.x = std::min(std::max(q.x, 0.0), (double)in.W);
+        q.y = std::min(std::max(q.y, 0.0), (double)in.H);
+        return dist(q);
+    };
+    const double h = 0.35;
+    double d0 = D(u, v);
+    double gx = (D(u + h, v) - d0) / h, gy = (D(u, v + h) - d0) / h;
+    double g = std::sqrt(gx * gx + gy * gy);
+    if (g < 0.05) g = 0.05;
+    return d0 / g;
+}
 
 struct Light {
     int type = 1;  // 0 ambient, 1 directional (dir = toward light), 2 point
@@ -976,6 +1033,8 @@ struct Face {
     float mul[3];   // texture multiplier
     float alpha = 1;
     bool behind = false;
+    double roughPx = 0;          // screen px per layer px, for edge roughening (0 = off)
+    const Poly* rest = nullptr;  // rest polygon (layer px) when roughening
 };
 
 struct ShardFaces {
@@ -1066,6 +1125,10 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
         M3 H = in.cam.planeHomography(P0, U, V);
         if (!H.invert(f.inv)) return !out.faces.empty();
         f.textured = true;
+        if (s.roughAmount > 0) {
+            f.roughPx = std::sqrt(std::fabs(signedArea(Fs)) / std::max(1e-6, sh.area * sc * sc)) * sc;
+            f.rest = &sh.poly;
+        }
         double fs = s.faceShading;
         Shade L = lightAt(s, in, frontVisible ? nrm : nrm * -1.0, st.pos);
         Shade L0 = lightAt(s, in, V3(0, 0, -1), c3);
@@ -1091,6 +1154,10 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
             M3 H = in.cam.planeHomography(P0 + back, U, V);
             if (!H.invert(f.inv)) return !out.faces.empty();
             f.textured = true;
+            if (s.roughAmount > 0) {
+                f.roughPx = std::sqrt(std::fabs(signedArea(Bs)) / std::max(1e-6, sh.area * sc * sc)) * sc;
+                f.rest = &sh.poly;
+            }
             double k = 0.55;
             f.mul[0] = (float)(k * (amb.r + L.r));
             f.mul[1] = (float)(k * (amb.g + L.g));
@@ -1116,8 +1183,8 @@ inline void overPx(float* d, const float c[4], float cov) {
     d[3] = a + d[3] * k;
 }
 
-inline void rasterFace(const Face& f, const FrameInput& in, const float* maskBuf, Grid& front, Grid& behind, int y0,
-                       int y1) {
+inline void rasterFace(const Settings& s, const Face& f, const FrameInput& in, const float* maskBuf, Grid& front,
+                       Grid& behind, int y0, int y1) {
     const Poly& p = f.scr;
     size_t n = p.size();
     if (n < 3) return;
@@ -1129,8 +1196,9 @@ inline void rasterFace(const Face& f, const FrameInput& in, const float* maskBuf
         maxy = std::max(maxy, v.y);
     }
     Grid& dst = f.behind ? behind : front;
-    int ix0 = std::max(0, (int)std::floor(minx - 1)), ix1 = std::min(dst.w - 1, (int)std::ceil(maxx + 1));
-    int iy0 = std::max(y0, (int)std::floor(miny - 1)), iy1 = std::min(y1 - 1, (int)std::ceil(maxy + 1));
+    double grow = f.rest ? s.roughAmount * f.roughPx : 0.0;
+    int ix0 = std::max(0, (int)std::floor(minx - 1 - grow)), ix1 = std::min(dst.w - 1, (int)std::ceil(maxx + 1 + grow));
+    int iy0 = std::max(y0, (int)std::floor(miny - 1 - grow)), iy1 = std::min(y1 - 1, (int)std::ceil(maxy + 1 + grow));
     if (ix0 > ix1 || iy0 > iy1) return;
     // edge equations: inside if cross(e, p - a) >= 0 for positive orientation (y-down: positive area)
     std::vector<double> ea(n), eb(n), ec(n);
@@ -1157,9 +1225,9 @@ inline void rasterFace(const Face& f, const FrameInput& in, const float* maskBuf
             for (size_t i = 0; i < n; i++) {
                 double d = ea[i] * px + eb[i] * py + ec[i];
                 if (d < dmin) dmin = d;
-                if (dmin < -0.5) break;
+                if (dmin < -0.5 - grow) break;
             }
-            if (dmin <= -0.5) continue;
+            if (dmin <= -0.5 - grow) continue;
             float cov = (float)std::min(1.0, dmin + 0.5) * f.alpha;
             float col[4];
             if (f.textured) {
@@ -1170,6 +1238,12 @@ inline void rasterFace(const Face& f, const FrameInput& in, const float* maskBuf
                 if (std::fabs(Wh) < 1e-12) continue;
                 U /= Wh;
                 V /= Wh;
+                if (f.rest && dmin < grow + 0.5) {
+                    const Poly& rp = *f.rest;
+                    double c = warpedDist(s, in, U, V, [&](V2 q) { return polyInsideDist(rp, q); }) * f.roughPx + 0.5;
+                    if (c <= 0) continue;
+                    cov = (float)std::min(1.0, c) * f.alpha;
+                }
                 double gx = U * in.dsx - src.ox, gy = V * in.dsy - src.oy;
                 sampleBilinear(src, gx, gy, col);
                 if (maskBuf) {
@@ -1265,7 +1339,7 @@ public:
             else if (s.cracks && shards[i].crack > 0) crk.push_back((int)i);
         }
         parallelFor(src.h, threads, [&](int ya, int yb) {
-            for (int idx : rel) rasterHoleRows(shards[idx].poly, in, hole.data(), ya, yb);
+            for (int idx : rel) rasterHoleRows(s, shards[idx].poly, in, hole.data(), ya, yb);
             for (int idx : crk) rasterCrackRows(s, shards[idx], in, crack.data(), ya, yb);
         });
         std::vector<float> stat(sN * 4);
@@ -1345,7 +1419,7 @@ public:
                 std::fill(smpB.begin(), smpB.end(), 0.0f);
                 parallelFor(dst.h, threads, [&](int ya, int yb) {
                     for (int k : order)
-                        for (auto& f : list[k].faces) rasterFace(f, in, in.mask, GF, GB, ya, yb);
+                        for (auto& f : list[k].faces) rasterFace(s, f, in, in.mask, GF, GB, ya, yb);
                 });
                 float w = 1.0f / N;
                 for (size_t i = 0; i < dN * 4; i++) {
@@ -1493,7 +1567,7 @@ private:
         return ar >= 0 ? 1.0 : -1.0;
     }
 
-    void rasterHoleRows(const Poly& poly, const FrameInput& in, float* hole, int ya, int yb) {
+    void rasterHoleRows(const Settings& s, const Poly& poly, const FrameInput& in, float* hole, int ya, int yb) {
         const Grid& src = in.src;
         size_t n = poly.size();
         std::vector<V2> p(n);
@@ -1505,8 +1579,9 @@ private:
             minx = std::min(minx, p[i].x);
             maxx = std::max(maxx, p[i].x);
         }
-        int y0 = std::max(ya, (int)std::floor(miny - 1)), y1 = std::min(yb - 1, (int)std::ceil(maxy + 1));
-        int x0 = std::max(0, (int)std::floor(minx - 1)), x1 = std::min(src.w - 1, (int)std::ceil(maxx + 1));
+        double grow = s.roughAmount > 0 ? s.roughAmount * in.dsx : 0.0;
+        int y0 = std::max(ya, (int)std::floor(miny - 1 - grow)), y1 = std::min(yb - 1, (int)std::ceil(maxy + 1 + grow));
+        int x0 = std::max(0, (int)std::floor(minx - 1 - grow)), x1 = std::min(src.w - 1, (int)std::ceil(maxx + 1 + grow));
         if (y0 > y1 || x0 > x1) return;
         std::vector<double> ea(n), eb(n), ec(n);
         for (size_t i = 0; i < n; i++) {
@@ -1525,15 +1600,21 @@ private:
             for (int x = x0; x <= x1; x++) {
                 double px = x + 0.5, py = y + 0.5, dmin = 1e9;
                 for (size_t i = 0; i < n; i++) dmin = std::min(dmin, ea[i] * px + eb[i] * py + ec[i]);
-                if (dmin <= -0.5) continue;
-                // shards at the layer border: extend coverage outward so edges stay clean
-                hole[(size_t)y * src.w + x] += (float)std::min(1.0, dmin + 0.5);
+                if (dmin <= -0.5 - grow) continue;
+                double c = dmin + 0.5;
+                if (grow > 0 && dmin < grow + 0.5) {
+                    c = warpedDist(s, in, (px + src.ox) / in.dsx, (py + src.oy) / in.dsy,
+                                   [&](V2 q) { return polyInsideDist(poly, q); }) * in.dsx + 0.5;
+                }
+                if (c <= 0) continue;
+                hole[(size_t)y * src.w + x] += (float)std::min(1.0, c);
             }
     }
 
     void rasterCrackRows(const Settings& s, const Shard& sh, const FrameInput& in, float* crack, int ya, int yb) {
         const Grid& src = in.src;
         double hw = std::max(0.3, s.crackWidth * 0.5 * in.dsx);
+        double grow = s.roughAmount > 0 ? s.roughAmount * in.dsx : 0.0;
         float strength = (float)(sh.crack * s.crackOpacity);
         size_t n = sh.poly.size();
         for (size_t i = 0; i < n; i++) {
@@ -1542,17 +1623,26 @@ private:
             auto onB = [&](V2 v) { return v.x < 0.01 || v.y < 0.01 || v.x > in.W - 0.01 || v.y > in.H - 0.01; };
             if (onB(A) && onB(B) && (std::fabs(A.x - B.x) < 0.01 || std::fabs(A.y - B.y) < 0.01)) continue;
             V2 a(A.x * in.dsx - src.ox, A.y * in.dsy - src.oy), b(B.x * in.dsx - src.ox, B.y * in.dsy - src.oy);
-            int x0 = std::max(0, (int)std::floor(std::min(a.x, b.x) - hw - 1));
-            int x1 = std::min(src.w - 1, (int)std::ceil(std::max(a.x, b.x) + hw + 1));
-            int y0 = std::max(ya, (int)std::floor(std::min(a.y, b.y) - hw - 1));
-            int y1 = std::min(yb - 1, (int)std::ceil(std::max(a.y, b.y) + hw + 1));
+            int x0 = std::max(0, (int)std::floor(std::min(a.x, b.x) - hw - 1 - grow));
+            int x1 = std::min(src.w - 1, (int)std::ceil(std::max(a.x, b.x) + hw + 1 + grow));
+            int y0 = std::max(ya, (int)std::floor(std::min(a.y, b.y) - hw - 1 - grow));
+            int y1 = std::min(yb - 1, (int)std::ceil(std::max(a.y, b.y) + hw + 1 + grow));
             V2 e = b - a;
             double el2 = std::max(1e-12, dot(e, e));
             for (int y = y0; y <= y1; y++)
                 for (int x = x0; x <= x1; x++) {
                     V2 q(x + 0.5, y + 0.5);
-                    double t = clamp01(dot(q - a, e) / el2);
-                    double d = len(q - (a + e * t));
+                    double d;
+                    if (grow > 0) {
+                        d = std::fabs(warpedDist(s, in, (q.x + src.ox) / in.dsx, (q.y + src.oy) / in.dsy, [&](V2 r) {
+                                V2 rq(r.x * in.dsx - src.ox, r.y * in.dsy - src.oy);
+                                double t = clamp01(dot(rq - a, e) / el2);
+                                return len(rq - (a + e * t)) / in.dsx;
+                            })) * in.dsx;
+                    } else {
+                        double t = clamp01(dot(q - a, e) / el2);
+                        d = len(q - (a + e * t));
+                    }
                     double cov = clamp01(hw + 0.5 - d);
                     if (cov <= 0) continue;
                     float v = (float)cov * strength;

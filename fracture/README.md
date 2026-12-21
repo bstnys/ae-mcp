@@ -29,6 +29,7 @@
 | Fade Out | Fade / Shrink | 깨진 뒤 일정 시간이 지나면 사라지거나 작아짐 |
 | Camera | Built-in Perspective / Comp Camera / Orthographic | Comp Camera는 2D 레이어에 적용하세요 |
 | Render | Output, Motion Blur, Extend Bounds | 전체/조각만/남은 부분만, 모션 블러, 레이어 밖으로 그릴 여유 |
+| Roughen Edges | Edge Roughness, Scale, Detail | 깨진 선을 울퉁불퉁하게. 떨어진 조각과 남은 자리의 가장자리가 똑같이 맞물리고 금도 같은 선을 따라갑니다 (옆면 두께는 직선 유지) |
 
 ### 마스크 사용 시 주의
 AE는 이펙트보다 마스크를 먼저 적용하므로, 마스크 모드가 Add면 마스크 바깥이 이미 잘려 보이지 않습니다.
