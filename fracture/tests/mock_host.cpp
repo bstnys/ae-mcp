@@ -32,6 +32,11 @@ typedef PF_Err (*EffectMainFn)(PF_Cmd, PF_InData*, PF_OutData*, PF_ParamDef*[], 
 static std::vector<PF_ParamDef> g_params;
 static std::map<int, double> g_overrides;
 static double g_destructionRampSec = 1.0;  // Destruction animates 0 -> value over this time
+static double g_movePxPerSec = 0;          // layer content scrolls right by this much per second
+static double g_now = 2.0;
+static std::vector<unsigned char> g_raw;   // input image, RGBA8 straight
+static std::map<A_long, A_long> g_ckTime;  // checkout id -> layer time (1/30 s)
+static std::map<A_long, std::pair<PF_EffectWorld, std::vector<char>>> g_frozen;
 static int g_bpc = 8;
 static int g_W = 0, g_H = 0;
 static PF_EffectWorld g_in, g_out;
@@ -146,18 +151,29 @@ static SPBoolean IsEqual(const char* a, const char* b) { return strcmp(a, b) == 
 static SPBasicSuite g_basic;
 
 // ---- smart callbacks
-static PF_Err checkout_layer(PF_ProgPtr, PF_ParamIndex index, A_long, const PF_RenderRequest* req, A_long, A_long,
+static PF_Err checkout_layer(PF_ProgPtr, PF_ParamIndex index, A_long id, const PF_RenderRequest* req, A_long t, A_long,
                              A_u_long, PF_CheckoutResult* r) {
     memset(r, 0, sizeof *r);
     if (index != 0) return PF_Err_BAD_CALLBACK_PARAM;
+    g_ckTime[id] = t;
+    if (id >= 2) printf("  freeze checkout id=%d t=%.3fs\n", (int)id, t / 30.0);
     r->result_rect.left = 0; r->result_rect.top = 0; r->result_rect.right = g_W; r->result_rect.bottom = g_H;
     r->max_result_rect = r->result_rect;
     r->ref_width = g_W; r->ref_height = g_H;
     return PF_Err_NONE;
 }
+static void makeWorld(PF_EffectWorld& w, std::vector<char>& buf, int W, int H, int ox, int oy);
+static void fillWorld(PF_EffectWorld& w, std::vector<char>& buf, double sec);
 static PF_Err checkout_layer_pixels(PF_ProgPtr, A_long id, PF_EffectWorld** w) {
-    if (id != 0) return PF_Err_BAD_CALLBACK_PARAM;
-    *w = &g_in;
+    if (id == 0) {
+        *w = &g_in;
+        return PF_Err_NONE;
+    }
+    if (id < 2 || !g_ckTime.count(id)) return PF_Err_BAD_CALLBACK_PARAM;
+    auto& fz = g_frozen[id];
+    makeWorld(fz.first, fz.second, g_W, g_H, 0, 0);
+    fillWorld(fz.first, fz.second, g_ckTime[id] / 30.0);
+    *w = &fz.first;
     return PF_Err_NONE;
 }
 static PF_Err checkin_layer_pixels(PF_ProgPtr, A_long) { return PF_Err_NONE; }
@@ -175,6 +191,21 @@ static void makeWorld(PF_EffectWorld& w, std::vector<char>& buf, int W, int H, i
     w.data = (PF_PixelPtr)buf.data();
     w.world_flags = g_bpc == 8 ? 0 : PF_WorldFlag_DEEP;
     w.origin_x = ox; w.origin_y = oy;
+}
+
+static void fillWorld(PF_EffectWorld& w, std::vector<char>& buf, double sec) {
+    int shift = (int)std::lround(sec * g_movePxPerSec);
+    for (int y = 0; y < g_H; y++)
+        for (int x = 0; x < g_W; x++) {
+            int sx = ((x - shift) % g_W + g_W) % g_W;
+            const unsigned char* s = &g_raw[((size_t)y * g_W + sx) * 4];
+            float a = s[3] / 255.f;
+            float r = s[0] / 255.f * a, g = s[1] / 255.f * a, b = s[2] / 255.f * a;
+            char* row = buf.data() + (size_t)y * w.rowbytes;
+            if (g_bpc == 32) { PF_PixelFloat* p = (PF_PixelFloat*)row + x; p->alpha = a; p->red = r; p->green = g; p->blue = b; }
+            else if (g_bpc == 16) { PF_Pixel16* p = (PF_Pixel16*)row + x; p->alpha = (A_u_short)(a * 32768); p->red = (A_u_short)(r * 32768); p->green = (A_u_short)(g * 32768); p->blue = (A_u_short)(b * 32768); }
+            else { PF_Pixel8* p = (PF_Pixel8*)row + x; p->alpha = (A_u_char)(a * 255 + .5f); p->red = (A_u_char)(r * 255 + .5f); p->green = (A_u_char)(g * 255 + .5f); p->blue = (A_u_char)(b * 255 + .5f); }
+        }
 }
 
 int main(int argc, char** argv) {
@@ -197,6 +228,7 @@ int main(int argc, char** argv) {
         std::string k = a.substr(0, e);
         double v = atof(a.substr(e + 1).c_str());
         if (k == "now") now = v;
+        else if (k == "move") g_movePxPerSec = v;
         else if (k == "ramp") g_destructionRampSec = v;
         else g_overrides[atoi(k.c_str())] = v;
     }
@@ -258,22 +290,13 @@ int main(int argc, char** argv) {
 
     // input
     makeWorld(g_in, g_inBuf, g_W, g_H, 0, 0);
+    g_raw.resize((size_t)g_W * g_H * 4);
     {
-        std::vector<unsigned char> raw((size_t)g_W * g_H * 4);
         FILE* f = fopen(argv[2], "rb");
-        if (!f || fread(raw.data(), 1, raw.size(), f) != raw.size()) { fprintf(stderr, "read fail\n"); return 1; }
+        if (!f || fread(g_raw.data(), 1, g_raw.size(), f) != g_raw.size()) { fprintf(stderr, "read fail\n"); return 1; }
         fclose(f);
-        for (int y = 0; y < g_H; y++)
-            for (int x = 0; x < g_W; x++) {
-                unsigned char* s = &raw[((size_t)y * g_W + x) * 4];
-                float a = s[3] / 255.f;
-                float r = s[0] / 255.f * a, g = s[1] / 255.f * a, b = s[2] / 255.f * a;
-                char* row = g_inBuf.data() + (size_t)y * g_in.rowbytes;
-                if (g_bpc == 32) { PF_PixelFloat* p = (PF_PixelFloat*)row + x; p->alpha = a; p->red = r; p->green = g; p->blue = b; }
-                else if (g_bpc == 16) { PF_Pixel16* p = (PF_Pixel16*)row + x; p->alpha = (A_u_short)(a * 32768); p->red = (A_u_short)(r * 32768); p->green = (A_u_short)(g * 32768); p->blue = (A_u_short)(b * 32768); }
-                else { PF_Pixel8* p = (PF_Pixel8*)row + x; p->alpha = (A_u_char)(a * 255 + .5f); p->red = (A_u_char)(r * 255 + .5f); p->green = (A_u_char)(g * 255 + .5f); p->blue = (A_u_char)(b * 255 + .5f); }
-            }
     }
+    fillWorld(g_in, g_inBuf, g_now);
 
     PF_PreRenderInput pri;
     memset(&pri, 0, sizeof pri);

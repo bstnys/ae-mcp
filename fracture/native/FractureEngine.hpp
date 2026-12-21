@@ -383,13 +383,17 @@ inline double polyInsideDist(const Poly& p, V2 q) {
 }
 // Distance (layer px) from rest point (u,v) to the jagged boundary of `poly`, using a
 // first-order correction for how much the warp stretches or squeezes space there.
-// The layer border itself is never roughened.
+// With clampBorder the layer border stays straight (used for the holes left in the layer, so
+// no sliver of layer is left along the border); without it a broken-off piece's outer edge on
+// the layer border is jagged too.
 template <class In, class DistFn>
-inline double warpedDist(const Settings& s, const In& in, double u, double v, DistFn dist) {
+inline double warpedDist(const Settings& s, const In& in, double u, double v, DistFn dist, bool clampBorder = true) {
     auto D = [&](double a, double b) {
         V2 q = roughWarp(s, a, b);
-        q.x = std::min(std::max(q.x, 0.0), (double)in.W);
-        q.y = std::min(std::max(q.y, 0.0), (double)in.H);
+        if (clampBorder) {
+            q.x = std::min(std::max(q.x, 0.0), (double)in.W);
+            q.y = std::min(std::max(q.y, 0.0), (double)in.H);
+        }
         return dist(q);
     };
     const double h = 0.35;
@@ -437,6 +441,10 @@ struct FrameInput {
     int mbSamples = 8;
     int threads = 0;
     std::atomic<bool>* abortFlag = nullptr;
+    // frozen pieces: layer frames taken when destruction first reached freezeLevel[i]
+    // (ascending). A broken piece shows the latest frame whose level <= its release value.
+    std::vector<Grid> freeze;
+    std::vector<double> freezeLevel;
 };
 
 // ---------------------------------------------------------------- shards
@@ -452,6 +460,7 @@ struct Shard {
     bool released = false;
     double tau = 0;      // seconds since release
     double crack = 0;    // crack visibility 0..1
+    int srcIdx = -1;     // index into FrameInput::freeze, -1 = live layer
 };
 
 namespace detail {
@@ -1045,6 +1054,7 @@ struct Face {
     bool behind = false;
     double roughPx = 0;          // screen px per layer px, for edge roughening (0 = off)
     const Poly* rest = nullptr;  // rest polygon (layer px) when roughening
+    const Grid* src = nullptr;   // texture source when not the live layer (frozen pieces)
     // burn: 0 = off, 1 = inv maps to rest (layer px) coords, 2 = inv maps to (t, depth) along rest edge bA->bB
     int burnKind = 0;
     V2 bA, bB, burnO;
@@ -1233,6 +1243,7 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
         f.alpha = alpha;
         f.behind = st.pos.z > 0.5;
         setBurn(f, 1);
+        if (sh.srcIdx >= 0) f.src = &in.freeze[sh.srcIdx];
         out.faces.push_back(f);
     } else {
         // back face visible
@@ -1256,6 +1267,7 @@ inline bool buildShardFaces(const Settings& s, const FrameInput& in, const Shard
             f.alpha = alpha;
             f.behind = (st.pos + back).z > 0.5;
             setBurn(f, 1);
+            if (sh.srcIdx >= 0) f.src = &in.freeze[sh.srcIdx];
             out.faces.push_back(f);
         } else {
             addFlat(bs, sideBase, L, (st.pos + back).z > 0.5, 1, P0 + back, U, V);
@@ -1332,12 +1344,15 @@ inline void rasterFace(const Settings& s, const Face& f, const FrameInput& in, c
                 V /= Wh;
                 if (f.rest && dmin < grow + 0.5) {
                     const Poly& rp = *f.rest;
-                    double c = warpedDist(s, in, U, V, [&](V2 q) { return polyInsideDist(rp, q); }) * f.roughPx + 0.5;
+                    double c = warpedDist(s, in, U, V, [&](V2 q) { return polyInsideDist(rp, q); }, false) * f.roughPx + 0.5;
                     if (c <= 0) continue;
                     cov = (float)std::min(1.0, c) * f.alpha;
                 }
                 double gx = U * in.dsx - src.ox, gy = V * in.dsy - src.oy;
-                sampleBilinear(src, gx, gy, col);
+                if (f.src)
+                    sampleBilinear(*f.src, U * in.dsx - f.src->ox, V * in.dsy - f.src->oy, col);
+                else
+                    sampleBilinear(src, gx, gy, col);
                 if (maskBuf) {
                     float m = sampleScalar(maskBuf, src.w, src.h, gx, gy);
                     col[0] *= m;
@@ -1630,6 +1645,12 @@ private:
             sh.released = P >= sh.release && sh.maskCov > 0.0005;
             sh.crack = 0;
             sh.tau = 0;
+            sh.srcIdx = -1;
+            if (sh.released && !in.freeze.empty()) {
+                sh.srcIdx = 0;
+                for (size_t k = 1; k < in.freezeLevel.size() && k < in.freeze.size(); k++)
+                    if (in.freezeLevel[k] <= sh.release) sh.srcIdx = (int)k;
+            }
             if (sh.released) {
                 if (s.timeMode == TIME_DRIVEN || in.hist.size() < 2) {
                     sh.tau = (P - sh.release) * s.driveDuration;

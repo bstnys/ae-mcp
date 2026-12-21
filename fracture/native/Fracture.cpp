@@ -35,7 +35,10 @@ static_assert(FRACTURE_VERSION_LONG == PF_VERSION(FRACTURE_MAJOR, FRACTURE_MINOR
 // ------------------------------------------------------------------ params
 enum {
     P_INPUT = 0,
-    T_SHATTER, P_DESTRUCTION, P_PATTERN, P_SIZE, P_SIZE_VAR, P_DETAIL, P_SEED, E_SHATTER,
+    T_SHATTER, P_DESTRUCTION, P_PATTERN, P_SIZE, P_SIZE_VAR, P_DETAIL, P_SEED,
+    // v1.3 (IDs 92..): freeze the image inside broken pieces
+    P_FREEZE_MODE, P_FREEZE_STEPS,
+    E_SHATTER,
     T_ORDER, P_PROPAGATION, P_IMPACT, P_SWEEP, P_RANDOMNESS, P_TIMING_LAYER, P_INVERT_TIMING, E_ORDER,
     T_MASK, P_MASK_SOURCE, P_MASK, P_INVERT_MASK, P_MASK_FEATHER, E_MASK,
     T_CRACK, P_CRACKS, P_CRACK_LEAD, P_CRACK_WIDTH, P_CRACK_COLOR, P_CRACK_OPACITY, E_CRACK,
@@ -55,13 +58,32 @@ enum {
     NUM_PARAMS
 };
 
-// Parameter index -> disk ID. IDs never change between versions: params before the burn block
-// keep ID == index, the burn block takes 85.., everything after it keeps its pre-1.2 ID.
-static const int kBurnFirst = P_BURN_EDGE, kBurnCount = P_BURN_NOISE - P_BURN_EDGE + 1, kBurnIdBase = 85;
+// Parameter index -> disk ID. IDs never change between versions: params added later are shown
+// inside their group but get fresh IDs, and every older param keeps the ID it shipped with.
+struct InsertedBlock {
+    int first, count, idBase;
+};
+static constexpr InsertedBlock kInserted[] = {
+    {P_FREEZE_MODE, P_FREEZE_STEPS - P_FREEZE_MODE + 1, 92},  // v1.3
+    {P_BURN_EDGE, P_BURN_NOISE - P_BURN_EDGE + 1, 85},        // v1.2
+};
 static constexpr int PID(int idx) {
-    return idx < kBurnFirst ? idx : (idx < kBurnFirst + kBurnCount ? kBurnIdBase + (idx - kBurnFirst) : idx - kBurnCount);
+    int shift = 0;
+    for (const auto& b : kInserted) {
+        if (idx >= b.first && idx < b.first + b.count) return b.idBase + (idx - b.first);
+        if (idx >= b.first + b.count) shift += b.count;
+    }
+    return idx - shift;
 }
-static_assert(PID(NUM_PARAMS - 1) == kBurnIdBase - 1, "last pre-1.2 param must keep ID 84");
+static constexpr bool pidsUnique() {
+    for (int a = 1; a < NUM_PARAMS; a++)
+        for (int b = a + 1; b < NUM_PARAMS; b++)
+            if (PID(a) == PID(b)) return false;
+    return true;
+}
+static_assert(PID(NUM_PARAMS - 1) == 84, "last pre-1.2 param must keep ID 84");
+static_assert(PID(P_FADE_DUR) == 67 && PID(E_FADE) == 68 && PID(E_SHATTER) == 8, "old IDs moved");
+static_assert(pidsUnique(), "duplicate param IDs");
 
 enum { MASKSRC_OFF = 1, MASKSRC_ALL, MASKSRC_SELECTED };
 enum { CAM_BUILTIN = 1, CAM_COMP, CAM_ORTHO };
@@ -130,6 +152,9 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     PERCENT("Smaller Near Impact", 50, PID(P_DETAIL));
     AEFX_CLR_STRUCT(def);
     PF_ADD_SLIDER("Seed", 0, 1000000, 0, 1000, 0, PID(P_SEED));
+    POPUP("Freeze Broken Pieces", 3, 1, "Off|At First Break|At Each Piece's Break", PID(P_FREEZE_MODE));
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_SLIDER("Freeze Frames", 1, 64, 1, 32, 8, PID(P_FREEZE_STEPS));
     END_TOPIC(PID(E_SHATTER));
 
     TOPIC("Impact & Order", PID(T_ORDER), false);
@@ -405,7 +430,53 @@ struct PreRenderData {
     PF_LRect outRect;
     PF_LRect timingRect;
     bool hasTiming = false;
+    // frozen-piece frames: checkout id kFreezeIdBase + i holds the layer at the time destruction
+    // first reached freezeLevels[i]
+    std::vector<double> freezeLevels;
 };
+enum { kFreezeIdBase = 2 };
+enum { FREEZE_OFF = 1, FREEZE_FIRST, FREEZE_EACH };
+
+// Layer times (ascending) at which Destruction first reached each freeze level. Only levels at or
+// below the current Destruction are needed: no piece with a higher release value is broken yet.
+static void planFreeze(PF_InData* in_data, int mode, int steps, double nowP, std::vector<double>& levels,
+                       std::vector<A_long>& times) {
+    levels.clear();
+    times.clear();
+    if (mode != FREEZE_FIRST && mode != FREEZE_EACH) return;
+    if (nowP <= 0) return;
+    std::vector<double> want;
+    if (mode == FREEZE_FIRST)
+        want.push_back(1e-4);
+    else {
+        int n = std::max(1, std::min(64, steps));
+        for (int b = 0; b < n; b++) want.push_back(b == 0 ? 1e-4 : (double)b / n);
+    }
+    A_long step = std::max<A_long>(1, in_data->time_step);
+    A_long count = std::max<A_long>(0, in_data->current_time / step);
+    if (count > 2000) {
+        step = (A_long)std::ceil((double)in_data->current_time / 2000.0);
+        count = in_data->current_time / step;
+    }
+    size_t w = 0;
+    for (A_long k = 0; k <= count && w < want.size(); k++) {
+        A_long t = in_data->current_time - (count - k) * step;
+        double P = nowP;
+        if (k < count) {
+            ParamReader H{in_data, t, in_data->time_step, in_data->time_scale};
+            P = clamp01(H.f(P_DESTRUCTION) / 100.0);
+        }
+        bool first = true;
+        while (w < want.size() && want[w] <= P && want[w] <= nowP) {
+            if (first && (times.empty() || times.back() != t)) {  // same frame twice: keep the lower level
+                levels.push_back(want[w]);
+                times.push_back(t);
+            }
+            first = false;
+            w++;
+        }
+    }
+}
 static void DeletePreRenderData(void* p) { delete reinterpret_cast<PreRenderData*>(p); }
 
 static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderExtra* extra) {
@@ -413,6 +484,9 @@ static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderEx
     ParamReader R{in_data, in_data->current_time, in_data->time_step, in_data->time_scale};
     double extend = R.f(P_EXTEND);
     int prop = R.popup(P_PROPAGATION);
+    int freezeMode = R.popup(P_FREEZE_MODE);
+    int freezeSteps = R.slider(P_FREEZE_STEPS);
+    double nowP = clamp01(R.f(P_DESTRUCTION) / 100.0);
     if (R.err) return R.err;
     double dsx = dsOf(in_data->downsample_x), dsy = dsOf(in_data->downsample_y);
 
@@ -439,6 +513,20 @@ static PF_Err PreRender(PF_InData* in_data, PF_OutData* out_data, PF_PreRenderEx
                                        in_data->time_step, in_data->time_scale, &t_result)) {
             prd->hasTiming = true;
             prd->timingRect = t_result.result_rect;
+        }
+    }
+
+    {
+        std::vector<double> levels;
+        std::vector<A_long> times;
+        planFreeze(in_data, freezeMode, freezeSteps, nowP, levels, times);
+        for (size_t i = 0; i < times.size(); i++) {
+            PF_CheckoutResult f_result;
+            PF_RenderRequest freq = req;
+            if (extra->cb->checkout_layer(in_data->effect_ref, P_INPUT, kFreezeIdBase + (A_long)prd->freezeLevels.size(),
+                                          &freq, times[i], in_data->time_step, in_data->time_scale, &f_result))
+                break;  // keep ids contiguous
+            prd->freezeLevels.push_back(levels[i]);
         }
     }
 
@@ -809,6 +897,27 @@ static PF_Err SmartRender(PF_InData* in_data, PF_OutData* out_data, PF_SmartRend
     // smart checkouts carry the buffer origin in layer coordinates
     in.src.ox = inW ? inW->origin_x : prd->inRect.left;
     in.src.oy = inW ? inW->origin_y : prd->inRect.top;
+
+    // ---- frozen-piece frames
+    std::vector<std::vector<float>> freezeBufs;
+    freezeBufs.reserve(prd->freezeLevels.size());
+    for (size_t i = 0; i < prd->freezeLevels.size(); i++) {
+        PF_EffectWorld* fw = nullptr;
+        if (extra->cb->checkout_layer_pixels(in_data->effect_ref, kFreezeIdBase + (A_long)i, &fw) || !fw ||
+            fw->width <= 0 || fw->height <= 0)
+            break;
+        freezeBufs.emplace_back();
+        toFloat(fw, fmt, freezeBufs.back());
+        Grid g;
+        g.data = freezeBufs.back().data();
+        g.w = fw->width;
+        g.h = fw->height;
+        g.stride = (long)g.w * 4;
+        g.ox = fw->origin_x;
+        g.oy = fw->origin_y;
+        in.freeze.push_back(g);
+        in.freezeLevel.push_back(prd->freezeLevels[i]);
+    }
 
     // ---- mask
     std::vector<float> mask;
