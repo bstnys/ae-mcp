@@ -33,8 +33,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Fracture</string>
   <key>CFBundlePackageType</key><string>eFKT</string>
   <key>CFBundleSignature</key><string>FXTC</string>
-  <key>CFBundleShortVersionString</key><string>1.5.1</string>
-  <key>CFBundleVersion</key><string>1.5.1</string>
+  <key>CFBundleShortVersionString</key><string>1.5.2</string>
+  <key>CFBundleVersion</key><string>1.5.2</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict>
 </plist>

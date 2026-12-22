@@ -383,9 +383,9 @@ inline double polyInsideDist(const Poly& p, V2 q) {
     }
     return d;
 }
-// Same, but edges lying on the layer border don't count, so the cell reaches past the border.
-// Used for the holes a broken piece leaves: otherwise warped points that land outside the layer
-// would leave a half-covered sliver of layer along the border.
+// Same, but edges lying on the layer border don't count. Used with border clamping for the holes
+// a broken piece leaves: a warped point pushed onto the border then counts as fully inside its
+// cell instead of half covered, so no sliver of layer stays along the border.
 inline double polyInsideDistOpen(const Poly& p, V2 q, double W, double H) {
     const double eps = 1e-3;
     double d = 1e9;
@@ -1488,7 +1488,7 @@ public:
         const Grid& src = in.src;
         size_t sN = (size_t)src.w * src.h;
         std::vector<float> hole(sN, 0.0f), crack(sN, 0.0f);
-        const float holeGain = s.roughAmount > 0 ? 1.15f : 1.0f;
+        const float holeGain = s.roughAmount > 0 ? 1.35f : 1.0f;
         std::vector<int> rel, crk;
         for (size_t i = 0; i < shards.size(); i++) {
             if (shards[i].maskCov <= 0.0005) continue;
@@ -1769,7 +1769,7 @@ private:
                 double c = dmin + 0.5;
                 if (grow > 0 && dmin < grow + 0.5) {
                     c = warpedDist(s, in, (px + src.ox) / in.dsx, (py + src.oy) / in.dsy,
-                                   [&](V2 q) { return polyInsideDistOpen(poly, q, in.W, in.H); }, false) *
+                                   [&](V2 q) { return polyInsideDistOpen(poly, q, in.W, in.H); }, true) *
                             in.dsx + 0.5;
                 }
                 if (c <= 0) continue;
